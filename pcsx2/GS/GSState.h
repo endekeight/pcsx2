@@ -30,6 +30,11 @@
 #define GS_KICK_CHUNKED 1
 #endif
 
+// Chunked vertex kick for triangle lists and sprites. Ships 0.
+#ifndef GS_KICK_ALL_PRIMITIVES
+#define GS_KICK_ALL_PRIMITIVES 0
+#endif
+
 // Differential verification: compares vertex-kick results against the legacy per-vertex path. Ships 0.
 #ifndef GS_KICK_VERIFY
 #define GS_KICK_VERIFY 0
@@ -105,6 +110,10 @@ private:
 	template<u32 prim, bool auto_flush> void GIFPackedRegHandlerSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u32 size);
 #if GS_KICK_CHUNKED
 	template<bool auto_flush> void KickTriangleStripChunkedSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u32 size);
+#if GS_KICK_ALL_PRIMITIVES
+	template <u32 prim, bool auto_flush>
+	void KickListSpriteChunkedSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u32 size);
+#endif
 #endif
 #if GS_KICK_VERIFY
 	template <u32 prim, bool auto_flush>

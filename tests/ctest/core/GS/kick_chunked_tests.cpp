@@ -1651,6 +1651,36 @@ TEST(GSKickChunkedTests, AutoFlushPredicateTextureMappingOrLevelGuard)
 		prim, ctx, GSHWAutoFlushLevel::Enabled));
 }
 
+TEST(GSKickChunkedTests, AutoFlushPredicateSpritesOnlyPerPrimitive)
+{
+	const GSDrawingContext ctx = MakeSelfReadContext();
+	GIFRegPRIM prim = {};
+	prim.TME = 1;
+
+	prim.PRIM = GS_SPRITE;
+	EXPECT_FALSE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_SPRITE>(
+		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
+
+	prim.PRIM = GS_TRIANGLELIST;
+	EXPECT_TRUE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_TRIANGLELIST>(
+		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
+
+	prim.PRIM = GS_TRIANGLESTRIP;
+	EXPECT_TRUE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_TRIANGLESTRIP>(
+		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
+
+	prim.TME = 0;
+	prim.PRIM = GS_SPRITE;
+	EXPECT_TRUE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_SPRITE>(
+		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
+	prim.PRIM = GS_TRIANGLELIST;
+	EXPECT_TRUE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_TRIANGLELIST>(
+		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
+	prim.PRIM = GS_TRIANGLESTRIP;
+	EXPECT_TRUE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_TRIANGLESTRIP>(
+		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
+}
+
 TEST(GSKickChunkedTests, AutoFlushPredicateChannelMaskAndFormatSharing)
 {
 	const GIFRegPRIM prim = MakeTexturedTriangleStripPrim();
@@ -1828,4 +1858,829 @@ TEST(GSKickChunkedTests, VertexCountLimitInsideChunk)
 	EXPECT_FALSE(GSChunkedKick::TriangleStripNeedsVertexCountFlush(tail + chunk, max_prim, false));
 }
 
+namespace
+{
 
+	template <u32 prim>
+	static ReferenceDecideResult ReferenceDecideListOrSprite(
+		const GSChunkedKick::VertexInput* verts,
+		u32 count,
+		const GSVector4i* carried_xy,
+		u32 carried_count,
+		const GSVector4i& xyof,
+		const GSVector4i& scissor_cull,
+		bool scissor_invalid,
+		bool nativeres,
+		bool aa1_expand = false)
+	{
+		static_assert(prim == GS_TRIANGLELIST || prim == GS_SPRITE);
+		constexpr u32 nverts = (prim == GS_SPRITE) ? 2u : 3u;
+
+		ReferenceDecideResult ref;
+		const u32 n = std::min<u32>(count, GSChunkedKick::kMaxChunkVertices);
+		if (n == 0)
+			return ref;
+
+		GSVector4i hist[GSChunkedKick::kMaxChunkVertices + 2];
+		u32 hist_len = 0;
+		const u32 carry_n = std::min<u32>(carried_count, nverts - 1);
+		for (u32 c = 0; c < carry_n; ++c)
+			hist[hist_len++] = carried_xy[c];
+
+		for (u32 i = 0; i < n; ++i)
+		{
+			const int rx = static_cast<int>(verts[i].x);
+			const int ry = static_cast<int>(verts[i].y);
+			hist[hist_len++] = GSVector4i(rx, ry, rx, ry).sub32(xyof);
+
+			if (hist_len < nverts)
+				continue;
+
+			const GSVector4i v0 = hist[hist_len - 1];
+			const GSVector4i v1 = hist[hist_len - 2];
+			const GSVector4i v2 = (nverts == 3) ? hist[hist_len - 3] : v1;
+
+			u32 skip = (verts[i].skip != 0) ? 1u : 0u;
+			skip |= static_cast<u32>(scissor_invalid);
+			if (skip == 0)
+			{
+				GSVector4i bbox = (nverts == 2) ? v0.runion(v1) : v0.runion(v1).runion(v2);
+				if (nativeres)
+				{
+					const GSVector4i interior = (bbox + GSVector4i(0xF, 0xF, -1, -1)) & GSVector4i(~0xF);
+					bbox = interior + GSVector4i(0, 0, 1, 1);
+				}
+				else
+				{
+					bbox -= ((bbox & GSVector4i(0xF)) == GSVector4i(0)) & GSVector4i(0, 0, 1, 1);
+				}
+				if (aa1_expand)
+					bbox += GSVector4i(-0x10, -0x10, 0x10, 0x10);
+
+				const GSVector4i bbox_ex = bbox + GSVector4i(0, 0, 1, 1);
+				const bool outside = !bbox_ex.rintersects(scissor_cull);
+				const bool empty = bbox.rempty();
+				const bool degen = (prim == GS_TRIANGLELIST) && (v0.eq(v1) || v1.eq(v2) || v0.eq(v2));
+				if (!outside && !empty && !degen)
+				{
+					ref.accept[i >> 6] |= (1ULL << (i & 63));
+					const GSVector4i prim_rect = bbox.sra32<4>() + GSVector4i(0, 0, 1, 1);
+					if (ref.accepted_count == 0)
+						ref.draw_rect = prim_rect;
+					else
+						ref.draw_rect = ref.draw_rect.runion(prim_rect);
+					ref.accepted_count++;
+				}
+			}
+
+			hist_len = 0;
+		}
+
+		return ref;
+	}
+
+	template <u32 prim>
+	static void VerifyListSpriteDecideMatchesReference(
+		const GSChunkedKick::VertexInput* verts,
+		u32 count,
+		const GSVector4i* carried_xy,
+		u32 carried_count,
+		const GSVector4i& xyof,
+		const GSVector4i& scissor_cull,
+		bool scissor_invalid,
+		bool nativeres,
+		bool aa1_expand = false)
+	{
+		const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<prim>(
+			verts, count, carried_xy, carried_count, xyof, scissor_cull, scissor_invalid, nativeres, aa1_expand);
+		const ReferenceDecideResult expected = ReferenceDecideListOrSprite<prim>(
+			verts, count, carried_xy, carried_count, xyof, scissor_cull, scissor_invalid, nativeres, aa1_expand);
+		EXPECT_EQ(actual.accept[0], expected.accept[0]);
+		EXPECT_EQ(actual.accept[1], expected.accept[1]);
+		EXPECT_EQ(actual.accepted_count, expected.accepted_count);
+		if (expected.accepted_count > 0)
+			EXPECT_TRUE(actual.draw_rect.eq(expected.draw_rect));
+	}
+
+	template <u32 prim>
+	static void ReferencePerVertexListSpriteChunk(
+		const GIFPackedReg* r,
+		u32 count,
+		const u64 accept[2],
+		const GSVector4i& xyof,
+		GSChunkedKick::DepthLimitMode depth_limit,
+		StripStateBuffer& state,
+		bool copy_sprite_q)
+	{
+		static_assert(prim == GS_TRIANGLELIST || prim == GS_SPRITE);
+		constexpr u32 nverts = (prim == GS_SPRITE) ? 2u : 3u;
+
+		for (u32 i = 0; i < count; ++i)
+		{
+			const GIFPackedReg* cur = r + 3 * i;
+			const GSVector4i st = GSVector4i::loadl(&cur[0].U64[0]);
+			GSVector4i q = GSVector4i::loadl(&cur[0].U64[1]);
+			const GSVector4i rgba = (GSVector4i::load<false>(&cur[1]) & GSVector4i::x000000ff()).ps32().pu16();
+
+			q = q.blend8(GSVector4i::cast(GSVector4(FLT_MIN)), q == GSVector4i::zero());
+			state.m_v.m[0] = st.upl64(rgba.upl32(q));
+
+			GSVector4i xy = GSVector4i::loadl(&cur[2].U64[0]);
+			GSVector4i zf = GSVector4i::loadl(&cur[2].U64[1]);
+			xy = xy.upl16(xy.srl<4>()).upl32(GSVector4i::load(static_cast<int>(state.m_v.UV)));
+			zf = zf.srl32<4>() & GSVector4i::x00ffffff().upl32(GSVector4i::x000000ff());
+			state.m_v.m[1] = xy.upl32(zf);
+
+			if (depth_limit == GSChunkedKick::DepthLimitMode::PrioritizeUpper)
+				state.m_v.XYZ.Z = ((state.m_v.XYZ.Z >> 8) & ~0xFFu) | (state.m_v.XYZ.Z & 0xFFu);
+			else if (depth_limit == GSChunkedKick::DepthLimitMode::PrioritizeLower)
+				state.m_v.XYZ.Z &= 0x00FFFFFFu;
+
+			u32 head = state.head;
+			u32 tail = state.tail;
+			u32 xy_tail = state.xy_tail;
+
+			const GSVector4i new_v0(state.m_v.m[0]);
+			const GSVector4i new_v1(state.m_v.m[1]);
+			GSVector4i* tailptr = reinterpret_cast<GSVector4i*>(&state.vtx[tail]);
+			tailptr[0] = new_v0;
+			tailptr[1] = new_v1;
+
+			const GSVector4i xy_sub = new_v1.xxxx().u16to32().sub32(xyof);
+			state.xy[xy_tail & 3] = xy_sub;
+
+			state.tail = ++tail;
+			state.xy_tail = ++xy_tail;
+
+			if (tail - head < nverts)
+				continue;
+
+			const bool accepted = (accept[i >> 6] & (1ULL << (i & 63))) != 0;
+			if (!accepted)
+			{
+				state.tail = head;
+				continue;
+			}
+
+			for (u32 w = 0; w < nverts; ++w)
+				state.idx[state.itail + w] = static_cast<u16>(head + w);
+			if (prim == GS_SPRITE && copy_sprite_q)
+				state.vtx[head].RGBAQ.Q = state.vtx[head + 1].RGBAQ.Q;
+			state.head = head + nverts;
+			state.next = head + nverts;
+			state.itail += nverts;
+		}
+
+		if (count > 0)
+			state.m_q = r[3 * (count - 1)].STQ.Q;
+	}
+
+	template <u32 prim>
+	static GSChunkedKick::PlannedChunk RunPlanAndConvertListSprite(
+		const GIFPackedReg* r,
+		u32 count,
+		const u64 accept[2],
+		const GSVector4i& xyof,
+		GSChunkedKick::DepthLimitMode depth_limit,
+		StripStateBuffer& state,
+		bool copy_sprite_q)
+	{
+		const u32 itail0 = state.itail;
+		const GSChunkedKick::PlannedChunk plan = GSChunkedKick::Plan<prim>(
+			accept, count, state.head, state.tail, state.next, state.itail, state.idx);
+
+		GSChunkedKick::ConvertTriangleStripChunk(
+			r, count, plan, state.m_v.UV, xyof, depth_limit,
+			state.vtx, state.xy, state.xy_tail, state.m_v, state.m_q);
+
+		if (prim == GS_SPRITE && copy_sprite_q)
+			GSChunkedKick::ApplySpriteProvokingQ(state.vtx, state.idx, itail0, plan.itail);
+
+		state.head = plan.head;
+		state.tail = plan.tail;
+		state.next = plan.next;
+		state.itail = plan.itail;
+		return plan;
+	}
+
+	static void FillZigZagPacked(GIFPackedReg* r, u32 count)
+	{
+		for (u32 i = 0; i < count; ++i)
+		{
+			const u16 x = static_cast<u16>((100 + i * 20) << 4);
+			const u16 y = static_cast<u16>((100 + ((i & 1) ? 80 : 0)) << 4);
+			FillSyntheticPackedVertex(&r[3 * i], i, x, y, 0);
+		}
+	}
+
+} // namespace
+
+TEST(GSKickChunkedListTests, AllAccepted)
+{
+	const GSVector4i scissor(0, 0, 4096, 4096);
+	const GSVector4i xyof = GSVector4i::zero();
+	const GSChunkedKick::VertexInput verts[] = {
+		{100 << 4, 100 << 4, 0},
+		{120 << 4, 180 << 4, 0},
+		{150 << 4, 100 << 4, 0},
+		{180 << 4, 190 << 4, 0},
+		{210 << 4, 110 << 4, 0},
+		{240 << 4, 200 << 4, 0},
+	};
+	VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 6, nullptr, 0, xyof, scissor, false, true);
+	const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<GS_TRIANGLELIST>(
+		verts, 6, nullptr, 0, xyof, scissor, false, true);
+	EXPECT_EQ(actual.accept[0], (1ULL << 2) | (1ULL << 5));
+	EXPECT_EQ(actual.accepted_count, 2u);
+}
+
+TEST(GSKickChunkedSpriteTests, AllAccepted)
+{
+	const GSVector4i scissor(0, 0, 4096, 4096);
+	const GSVector4i xyof = GSVector4i::zero();
+	const GSChunkedKick::VertexInput verts[] = {
+		{100 << 4, 100 << 4, 0},
+		{180 << 4, 180 << 4, 0},
+		{200 << 4, 120 << 4, 0},
+		{260 << 4, 200 << 4, 0},
+	};
+	VerifyListSpriteDecideMatchesReference<GS_SPRITE>(verts, 4, nullptr, 0, xyof, scissor, false, true);
+	const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<GS_SPRITE>(
+		verts, 4, nullptr, 0, xyof, scissor, false, true);
+	EXPECT_EQ(actual.accept[0], (1ULL << 1) | (1ULL << 3));
+	EXPECT_EQ(actual.accepted_count, 2u);
+}
+
+TEST(GSKickChunkedListTests, AllCulled)
+{
+	const GSVector4i scissor(100, 100, 200, 200);
+	const GSVector4i xyof = GSVector4i::zero();
+	const GSChunkedKick::VertexInput verts[] = {
+		{500 << 4, 500 << 4, 0},
+		{520 << 4, 580 << 4, 0},
+		{550 << 4, 500 << 4, 0},
+		{580 << 4, 590 << 4, 0},
+		{600 << 4, 510 << 4, 0},
+		{630 << 4, 600 << 4, 0},
+	};
+	VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 6, nullptr, 0, xyof, scissor, false, true);
+	const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<GS_TRIANGLELIST>(
+		verts, 6, nullptr, 0, xyof, scissor, false, true);
+	EXPECT_EQ(actual.accept[0], 0ULL);
+	EXPECT_EQ(actual.accepted_count, 0u);
+}
+
+TEST(GSKickChunkedSpriteTests, AllCulled)
+{
+	const GSVector4i scissor(100, 100, 200, 200);
+	const GSVector4i xyof = GSVector4i::zero();
+	const GSChunkedKick::VertexInput verts[] = {
+		{500 << 4, 500 << 4, 0},
+		{580 << 4, 580 << 4, 0},
+		{600 << 4, 600 << 4, 0},
+		{700 << 4, 700 << 4, 0},
+	};
+	VerifyListSpriteDecideMatchesReference<GS_SPRITE>(verts, 4, nullptr, 0, xyof, scissor, false, true);
+	const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<GS_SPRITE>(
+		verts, 4, nullptr, 0, xyof, scissor, false, true);
+	EXPECT_EQ(actual.accept[0], 0ULL);
+	EXPECT_EQ(actual.accepted_count, 0u);
+}
+
+TEST(GSKickChunkedListTests, DegeneratePrimitives)
+{
+	const GSVector4i scissor(0, 0, 4096, 4096);
+	const GSVector4i xyof = GSVector4i::zero();
+	const GSChunkedKick::VertexInput verts[] = {
+		{100 << 4, 100 << 4, 0},
+		{120 << 4, 150 << 4, 0},
+		{120 << 4, 150 << 4, 0},
+		{180 << 4, 110 << 4, 0},
+		{210 << 4, 180 << 4, 0},
+		{250 << 4, 120 << 4, 0},
+	};
+	VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 6, nullptr, 0, xyof, scissor, false, true);
+	const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<GS_TRIANGLELIST>(
+		verts, 6, nullptr, 0, xyof, scissor, false, true);
+	EXPECT_FALSE(actual.IsAccepted(2));
+	EXPECT_TRUE(actual.IsAccepted(5));
+}
+
+TEST(GSKickChunkedSpriteTests, DegenerateEmptyBox)
+{
+	const GSVector4i scissor(0, 0, 4096, 4096);
+	const GSVector4i xyof = GSVector4i::zero();
+	const GSChunkedKick::VertexInput verts[] = {
+		{100 << 4, 100 << 4, 0},
+		{100 << 4, 100 << 4, 0},
+		{150 << 4, 120 << 4, 0},
+		{220 << 4, 200 << 4, 0},
+	};
+	VerifyListSpriteDecideMatchesReference<GS_SPRITE>(verts, 4, nullptr, 0, xyof, scissor, false, true);
+	const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<GS_SPRITE>(
+		verts, 4, nullptr, 0, xyof, scissor, false, true);
+	EXPECT_FALSE(actual.IsAccepted(1));
+	EXPECT_TRUE(actual.IsAccepted(3));
+}
+
+TEST(GSKickChunkedListTests, SkipBitsCompletingAndNonCompleting)
+{
+	const GSVector4i scissor(0, 0, 4096, 4096);
+	const GSVector4i xyof = GSVector4i::zero();
+
+	{
+		const GSChunkedKick::VertexInput verts[] = {
+			{100 << 4, 100 << 4, 1},
+			{120 << 4, 180 << 4, 0},
+			{150 << 4, 100 << 4, 0},
+		};
+		VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 3, nullptr, 0, xyof, scissor, false, true);
+		const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<GS_TRIANGLELIST>(
+			verts, 3, nullptr, 0, xyof, scissor, false, true);
+		EXPECT_TRUE(actual.IsAccepted(2));
+	}
+	{
+		const GSChunkedKick::VertexInput verts[] = {
+			{100 << 4, 100 << 4, 0},
+			{120 << 4, 180 << 4, 1},
+			{150 << 4, 100 << 4, 0},
+		};
+		VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 3, nullptr, 0, xyof, scissor, false, true);
+		const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<GS_TRIANGLELIST>(
+			verts, 3, nullptr, 0, xyof, scissor, false, true);
+		EXPECT_TRUE(actual.IsAccepted(2));
+	}
+	{
+		const GSChunkedKick::VertexInput verts[] = {
+			{100 << 4, 100 << 4, 0},
+			{120 << 4, 180 << 4, 0},
+			{150 << 4, 100 << 4, 1},
+			{180 << 4, 190 << 4, 0},
+			{210 << 4, 110 << 4, 0},
+			{240 << 4, 200 << 4, 0},
+		};
+		VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 6, nullptr, 0, xyof, scissor, false, true);
+		const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<GS_TRIANGLELIST>(
+			verts, 6, nullptr, 0, xyof, scissor, false, true);
+		EXPECT_FALSE(actual.IsAccepted(2));
+		EXPECT_TRUE(actual.IsAccepted(5));
+	}
+}
+
+TEST(GSKickChunkedSpriteTests, SkipBitsCompletingAndNonCompleting)
+{
+	const GSVector4i scissor(0, 0, 4096, 4096);
+	const GSVector4i xyof = GSVector4i::zero();
+
+	{
+		const GSChunkedKick::VertexInput verts[] = {
+			{100 << 4, 100 << 4, 1},
+			{180 << 4, 180 << 4, 0},
+		};
+		VerifyListSpriteDecideMatchesReference<GS_SPRITE>(verts, 2, nullptr, 0, xyof, scissor, false, true);
+		const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<GS_SPRITE>(
+			verts, 2, nullptr, 0, xyof, scissor, false, true);
+		EXPECT_TRUE(actual.IsAccepted(1));
+	}
+	{
+		const GSChunkedKick::VertexInput verts[] = {
+			{100 << 4, 100 << 4, 0},
+			{180 << 4, 180 << 4, 1},
+			{200 << 4, 120 << 4, 0},
+			{260 << 4, 200 << 4, 0},
+		};
+		VerifyListSpriteDecideMatchesReference<GS_SPRITE>(verts, 4, nullptr, 0, xyof, scissor, false, true);
+		const GSChunkedKick::DecidedChunk actual = GSChunkedKick::Decide<GS_SPRITE>(
+			verts, 4, nullptr, 0, xyof, scissor, false, true);
+		EXPECT_FALSE(actual.IsAccepted(1));
+		EXPECT_TRUE(actual.IsAccepted(3));
+	}
+}
+
+TEST(GSKickChunkedListTests, CarriedIn012)
+{
+	const GSVector4i scissor(0, 0, 4096, 4096);
+	const GSVector4i xyof = GSVector4i::zero();
+	const GSChunkedKick::VertexInput verts[] = {
+		{150 << 4, 100 << 4, 0},
+		{180 << 4, 190 << 4, 0},
+		{210 << 4, 110 << 4, 0},
+	};
+
+	VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 3, nullptr, 0, xyof, scissor, false, true);
+	EXPECT_TRUE(GSChunkedKick::Decide<GS_TRIANGLELIST>(verts, 3, nullptr, 0, xyof, scissor, false, true).IsAccepted(2));
+
+	const GSVector4i carried1[1] = {GSVector4i(100 << 4, 100 << 4, 100 << 4, 100 << 4)};
+	VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 3, carried1, 1, xyof, scissor, false, true);
+	const GSChunkedKick::DecidedChunk one = GSChunkedKick::Decide<GS_TRIANGLELIST>(
+		verts, 3, carried1, 1, xyof, scissor, false, true);
+	EXPECT_TRUE(one.IsAccepted(1));
+	EXPECT_FALSE(one.IsAccepted(2));
+
+	const GSVector4i carried2[2] = {
+		GSVector4i(80 << 4, 120 << 4, 80 << 4, 120 << 4),
+		GSVector4i(100 << 4, 100 << 4, 100 << 4, 100 << 4),
+	};
+	VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 3, carried2, 2, xyof, scissor, false, true);
+	const GSChunkedKick::DecidedChunk two = GSChunkedKick::Decide<GS_TRIANGLELIST>(
+		verts, 3, carried2, 2, xyof, scissor, false, true);
+	EXPECT_TRUE(two.IsAccepted(0));
+	EXPECT_FALSE(two.IsAccepted(1));
+	EXPECT_FALSE(two.IsAccepted(2));
+}
+
+TEST(GSKickChunkedSpriteTests, CarriedIn01)
+{
+	const GSVector4i scissor(0, 0, 4096, 4096);
+	const GSVector4i xyof = GSVector4i::zero();
+	const GSChunkedKick::VertexInput verts[] = {
+		{180 << 4, 180 << 4, 0},
+		{200 << 4, 120 << 4, 0},
+	};
+
+	VerifyListSpriteDecideMatchesReference<GS_SPRITE>(verts, 2, nullptr, 0, xyof, scissor, false, true);
+	EXPECT_TRUE(GSChunkedKick::Decide<GS_SPRITE>(verts, 2, nullptr, 0, xyof, scissor, false, true).IsAccepted(1));
+
+	const GSVector4i carried1[1] = {GSVector4i(100 << 4, 100 << 4, 100 << 4, 100 << 4)};
+	VerifyListSpriteDecideMatchesReference<GS_SPRITE>(verts, 2, carried1, 1, xyof, scissor, false, true);
+	const GSChunkedKick::DecidedChunk one = GSChunkedKick::Decide<GS_SPRITE>(
+		verts, 2, carried1, 1, xyof, scissor, false, true);
+	EXPECT_TRUE(one.IsAccepted(0));
+	EXPECT_FALSE(one.IsAccepted(1));
+}
+
+TEST(GSKickChunkedListTests, Full128AndMidPrimitive)
+{
+	const GSVector4i scissor(50 << 4, 50 << 4, 2000 << 4, 2000 << 4);
+	const GSVector4i xyof = GSVector4i::zero();
+	GSChunkedKick::VertexInput verts[128];
+	for (u32 i = 0; i < 128; ++i)
+	{
+		verts[i].x = static_cast<u16>((100 + (i * 10)) << 4);
+		verts[i].y = static_cast<u16>((100 + ((i % 3) * 40)) << 4);
+		verts[i].skip = 0;
+		if (i == 5)
+		{
+			verts[i].x = verts[i - 1].x;
+			verts[i].y = verts[i - 1].y;
+		}
+		if (i == 20)
+			verts[i].skip = 1;
+		if (i >= 90 && i <= 95)
+		{
+			verts[i].x = static_cast<u16>(3000 << 4);
+			verts[i].y = static_cast<u16>(3000 << 4);
+		}
+	}
+	VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 128, nullptr, 0, xyof, scissor, false, true);
+	VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 7, nullptr, 0, xyof, scissor, false, true);
+}
+
+TEST(GSKickChunkedSpriteTests, Full128AndMidPrimitive)
+{
+	const GSVector4i scissor(50 << 4, 50 << 4, 2000 << 4, 2000 << 4);
+	const GSVector4i xyof = GSVector4i::zero();
+	GSChunkedKick::VertexInput verts[128];
+	for (u32 i = 0; i < 128; ++i)
+	{
+		verts[i].x = static_cast<u16>((100 + (i * 8)) << 4);
+		verts[i].y = static_cast<u16>((100 + ((i & 1) ? 70 : 0)) << 4);
+		verts[i].skip = 0;
+		if (i == 11)
+			verts[i].skip = 1;
+		if (i >= 80 && i <= 85)
+		{
+			verts[i].x = static_cast<u16>(3000 << 4);
+			verts[i].y = static_cast<u16>(3000 << 4);
+		}
+	}
+	VerifyListSpriteDecideMatchesReference<GS_SPRITE>(verts, 128, nullptr, 0, xyof, scissor, false, true);
+	VerifyListSpriteDecideMatchesReference<GS_SPRITE>(verts, 5, nullptr, 0, xyof, scissor, false, true);
+}
+
+TEST(GSKickChunkedListTests, NonZeroXYOffset)
+{
+	const GSVector4i scissor(100, 100, 1000, 1000);
+	const GSVector4i xyof(2048 << 4, 2048 << 4, 2048 << 4, 2048 << 4);
+	const GSChunkedKick::VertexInput verts[] = {
+		{static_cast<u16>((2048 + 150) << 4), static_cast<u16>((2048 + 150) << 4), 0},
+		{static_cast<u16>((2048 + 170) << 4), static_cast<u16>((2048 + 250) << 4), 0},
+		{static_cast<u16>((2048 + 200) << 4), static_cast<u16>((2048 + 160) << 4), 0},
+		{static_cast<u16>((2048 + 230) << 4), static_cast<u16>((2048 + 260) << 4), 0},
+		{static_cast<u16>((2048 + 250) << 4), static_cast<u16>((2048 + 170) << 4), 0},
+		{static_cast<u16>((2048 + 280) << 4), static_cast<u16>((2048 + 270) << 4), 0},
+	};
+	VerifyListSpriteDecideMatchesReference<GS_TRIANGLELIST>(verts, 6, nullptr, 0, xyof, scissor, false, true);
+}
+
+TEST(GSKickChunkedSpriteTests, NonZeroXYOffset)
+{
+	const GSVector4i scissor(100, 100, 1000, 1000);
+	const GSVector4i xyof((2048 << 4) + 7, (2048 << 4) + 11, (2048 << 4) + 7, (2048 << 4) + 11);
+	const GSChunkedKick::VertexInput verts[] = {
+		{static_cast<u16>(((2048 + 150) << 4) + 3), static_cast<u16>(((2048 + 150) << 4) + 5), 0},
+		{static_cast<u16>(((2048 + 230) << 4) + 6), static_cast<u16>(((2048 + 260) << 4) + 4), 0},
+		{static_cast<u16>(((2048 + 170) << 4) + 8), static_cast<u16>(((2048 + 180) << 4) + 2), 0},
+		{static_cast<u16>(((2048 + 250) << 4) + 1), static_cast<u16>(((2048 + 240) << 4) + 9), 0},
+	};
+	VerifyListSpriteDecideMatchesReference<GS_SPRITE>(verts, 4, nullptr, 0, xyof, scissor, false, true);
+}
+
+TEST(GSKickChunkedListTests, PlanAndConvertAllAcceptedRejectedAndMidPrimitive)
+{
+	const GSVector4i xyof(16, 32, 16, 32);
+
+	{
+		constexpr u32 count = 9;
+		GIFPackedReg r[3 * count];
+		FillZigZagPacked(r, count);
+		u64 accept[2] = {0, 0};
+		accept[0] = (1ULL << 2) | (1ULL << 5) | (1ULL << 8);
+		StripStateBuffer actual;
+		StripStateBuffer ref;
+		actual.InitSentinel();
+		ref.InitSentinel();
+		RunPlanAndConvertListSprite<GS_TRIANGLELIST>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, actual, false);
+		ReferencePerVertexListSpriteChunk<GS_TRIANGLELIST>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, ref, false);
+		CompareChunkStateAgainstReference(actual, ref);
+		EXPECT_EQ(actual.itail, 9u);
+		EXPECT_EQ(actual.head, 9u);
+		EXPECT_EQ(actual.tail, 9u);
+	}
+
+	{
+		constexpr u32 count = 9;
+		GIFPackedReg r[3 * count];
+		FillZigZagPacked(r, count);
+		const u64 accept[2] = {0, 0};
+		StripStateBuffer actual;
+		StripStateBuffer ref;
+		actual.InitSentinel();
+		ref.InitSentinel();
+		RunPlanAndConvertListSprite<GS_TRIANGLELIST>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, actual, false);
+		ReferencePerVertexListSpriteChunk<GS_TRIANGLELIST>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, ref, false);
+		CompareChunkStateAgainstReference(actual, ref);
+		EXPECT_EQ(actual.itail, 0u);
+		EXPECT_EQ(actual.tail, 0u);
+	}
+
+	{
+		constexpr u32 count = 7;
+		GIFPackedReg r[3 * count];
+		FillZigZagPacked(r, count);
+		u64 accept[2] = {0, 0};
+		accept[0] = (1ULL << 2) | (1ULL << 5);
+		StripStateBuffer actual;
+		StripStateBuffer ref;
+		actual.InitSentinel();
+		ref.InitSentinel();
+		RunPlanAndConvertListSprite<GS_TRIANGLELIST>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, actual, false);
+		ReferencePerVertexListSpriteChunk<GS_TRIANGLELIST>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, ref, false);
+		CompareChunkStateAgainstReference(actual, ref);
+		EXPECT_EQ(actual.head, 6u);
+		EXPECT_EQ(actual.tail, 7u);
+		EXPECT_EQ(actual.next, 6u);
+	}
+}
+
+TEST(GSKickChunkedSpriteTests, PlanAndConvertAllAcceptedRejectedQCopyAndMidPrimitive)
+{
+	const GSVector4i xyof = GSVector4i::zero();
+
+	{
+		constexpr u32 count = 8;
+		GIFPackedReg r[3 * count];
+		FillZigZagPacked(r, count);
+		u64 accept[2] = {0, 0};
+		accept[0] = (1ULL << 1) | (1ULL << 3) | (1ULL << 5) | (1ULL << 7);
+		StripStateBuffer actual;
+		StripStateBuffer ref;
+		actual.InitSentinel();
+		ref.InitSentinel();
+		RunPlanAndConvertListSprite<GS_SPRITE>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, actual, true);
+		ReferencePerVertexListSpriteChunk<GS_SPRITE>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, ref, true);
+		CompareChunkStateAgainstReference(actual, ref);
+		EXPECT_EQ(actual.itail, 8u);
+		EXPECT_EQ(actual.vtx[0].RGBAQ.Q, actual.vtx[1].RGBAQ.Q);
+	}
+
+	{
+		constexpr u32 count = 6;
+		GIFPackedReg r[3 * count];
+		FillZigZagPacked(r, count);
+		const u64 accept[2] = {0, 0};
+		StripStateBuffer actual;
+		StripStateBuffer ref;
+		actual.InitSentinel();
+		ref.InitSentinel();
+		RunPlanAndConvertListSprite<GS_SPRITE>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, actual, true);
+		ReferencePerVertexListSpriteChunk<GS_SPRITE>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, ref, true);
+		CompareChunkStateAgainstReference(actual, ref);
+		EXPECT_EQ(actual.tail, 0u);
+	}
+
+	{
+		constexpr u32 count = 5;
+		GIFPackedReg r[3 * count];
+		FillZigZagPacked(r, count);
+		u64 accept[2] = {0, 0};
+		accept[0] = (1ULL << 1) | (1ULL << 3);
+		StripStateBuffer actual;
+		StripStateBuffer ref;
+		actual.InitSentinel();
+		ref.InitSentinel();
+		RunPlanAndConvertListSprite<GS_SPRITE>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, actual, false);
+		ReferencePerVertexListSpriteChunk<GS_SPRITE>(
+			r, count, accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, ref, false);
+		CompareChunkStateAgainstReference(actual, ref);
+		EXPECT_EQ(actual.head, 4u);
+		EXPECT_EQ(actual.tail, 5u);
+	}
+}
+
+TEST(GSKickChunkedListTests, PlanAndConvertCarryInAndFull128)
+{
+	const GSVector4i xyof = GSVector4i::zero();
+	const GSVector4i scissor(50 << 4, 50 << 4, 2000 << 4, 2000 << 4);
+
+	for (u32 carry_in = 0; carry_in <= 2; ++carry_in)
+	{
+		constexpr u32 count = 9;
+		GIFPackedReg r[3 * count];
+		FillZigZagPacked(r, count);
+		const u32 head0 = 4;
+		const u32 tail0 = head0 + carry_in;
+		StripStateBuffer actual;
+		StripStateBuffer ref;
+		actual.InitSentinel(head0, tail0, head0, 0, tail0);
+		ref.InitSentinel(head0, tail0, head0, 0, tail0);
+		for (u32 c = 0; c < carry_in; ++c)
+		{
+			GIFPackedReg pre_r[3];
+			FillSyntheticPackedVertex(pre_r, c + 1, static_cast<u16>((50 + c * 20) << 4), static_cast<u16>((60 + c * 30) << 4));
+			GSChunkedKick::ConvertPackedSTQRGBAXYZF2Vertex(
+				pre_r, actual.m_v.UV, GSChunkedKick::DepthLimitMode::Disabled, actual.vtx[head0 + c]);
+			ref.vtx[head0 + c] = actual.vtx[head0 + c];
+		}
+		GSVector4i carried_xy[2];
+		for (u32 c = 0; c < carry_in; ++c)
+		{
+			const int rx = static_cast<int>(50 + c * 20) << 4;
+			const int ry = static_cast<int>(60 + c * 30) << 4;
+			carried_xy[c] = GSVector4i(rx, ry, rx, ry);
+			actual.xy[(tail0 - carry_in + c) & 3] = carried_xy[c];
+			ref.xy[(tail0 - carry_in + c) & 3] = carried_xy[c];
+		}
+		const GSChunkedKick::DecidedChunk decided = GSChunkedKick::DecidePacked<GS_TRIANGLELIST>(
+			r, count, carried_xy, carry_in, xyof, scissor, false, true);
+		RunPlanAndConvertListSprite<GS_TRIANGLELIST>(
+			r, count, decided.accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, actual, false);
+		ReferencePerVertexListSpriteChunk<GS_TRIANGLELIST>(
+			r, count, decided.accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, ref, false);
+		CompareChunkStateAgainstReference(actual, ref, head0, tail0);
+	}
+
+	{
+		constexpr u32 count = 128;
+		GIFPackedReg r[3 * count];
+		for (u32 i = 0; i < count; ++i)
+		{
+			u16 x = static_cast<u16>((100 + (i * 10)) << 4);
+			u16 y = static_cast<u16>((100 + ((i % 3) * 40)) << 4);
+			u32 skip = 0;
+			if (i == 20 || (i >= 90 && i <= 95))
+				skip = 1;
+			FillSyntheticPackedVertex(&r[3 * i], i, x, y, skip);
+		}
+		const GSChunkedKick::DecidedChunk decided = GSChunkedKick::DecidePacked<GS_TRIANGLELIST>(
+			r, count, nullptr, 0, xyof, scissor, false, true);
+		StripStateBuffer actual;
+		StripStateBuffer ref;
+		actual.InitSentinel();
+		ref.InitSentinel();
+		RunPlanAndConvertListSprite<GS_TRIANGLELIST>(
+			r, count, decided.accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, actual, false);
+		ReferencePerVertexListSpriteChunk<GS_TRIANGLELIST>(
+			r, count, decided.accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, ref, false);
+		CompareChunkStateAgainstReference(actual, ref);
+	}
+}
+
+TEST(GSKickChunkedSpriteTests, PlanAndConvertCarryInAndFull128)
+{
+	const GSVector4i xyof = GSVector4i::zero();
+	const GSVector4i scissor(50 << 4, 50 << 4, 2000 << 4, 2000 << 4);
+
+	for (u32 carry_in = 0; carry_in <= 1; ++carry_in)
+	{
+		constexpr u32 count = 8;
+		GIFPackedReg r[3 * count];
+		FillZigZagPacked(r, count);
+		const u32 head0 = 2;
+		const u32 tail0 = head0 + carry_in;
+		StripStateBuffer actual;
+		StripStateBuffer ref;
+		actual.InitSentinel(head0, tail0, head0, 0, tail0);
+		ref.InitSentinel(head0, tail0, head0, 0, tail0);
+		if (carry_in == 1)
+		{
+			GIFPackedReg pre_r[3];
+			FillSyntheticPackedVertex(pre_r, 1, 50 << 4, 60 << 4);
+			GSChunkedKick::ConvertPackedSTQRGBAXYZF2Vertex(
+				pre_r, actual.m_v.UV, GSChunkedKick::DepthLimitMode::Disabled, actual.vtx[head0]);
+			ref.vtx[head0] = actual.vtx[head0];
+			const GSVector4i cxy(50 << 4, 60 << 4, 50 << 4, 60 << 4);
+			actual.xy[(tail0 - 1) & 3] = cxy;
+			ref.xy[(tail0 - 1) & 3] = cxy;
+		}
+		GSVector4i carried_xy[1];
+		if (carry_in == 1)
+			carried_xy[0] = GSVector4i(50 << 4, 60 << 4, 50 << 4, 60 << 4);
+		const GSChunkedKick::DecidedChunk decided = GSChunkedKick::DecidePacked<GS_SPRITE>(
+			r, count, carried_xy, carry_in, xyof, scissor, false, true);
+		RunPlanAndConvertListSprite<GS_SPRITE>(
+			r, count, decided.accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, actual, true);
+		ReferencePerVertexListSpriteChunk<GS_SPRITE>(
+			r, count, decided.accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, ref, true);
+		CompareChunkStateAgainstReference(actual, ref, head0, tail0);
+	}
+
+	{
+		constexpr u32 count = 128;
+		GIFPackedReg r[3 * count];
+		for (u32 i = 0; i < count; ++i)
+		{
+			const u16 x = static_cast<u16>((100 + (i * 8)) << 4);
+			const u16 y = static_cast<u16>((100 + ((i & 1) ? 70 : 0)) << 4);
+			const u32 skip = (i == 11 || (i >= 80 && i <= 85)) ? 1u : 0u;
+			FillSyntheticPackedVertex(&r[3 * i], i, x, y, skip);
+		}
+		const GSChunkedKick::DecidedChunk decided = GSChunkedKick::DecidePacked<GS_SPRITE>(
+			r, count, nullptr, 0, xyof, scissor, false, true);
+		StripStateBuffer actual;
+		StripStateBuffer ref;
+		actual.InitSentinel();
+		ref.InitSentinel();
+		RunPlanAndConvertListSprite<GS_SPRITE>(
+			r, count, decided.accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, actual, true);
+		ReferencePerVertexListSpriteChunk<GS_SPRITE>(
+			r, count, decided.accept, xyof, GSChunkedKick::DepthLimitMode::Disabled, ref, true);
+		CompareChunkStateAgainstReference(actual, ref);
+	}
+}
+
+TEST(GSKickChunkedListTests, VertexCountLimitBoundary)
+{
+	constexpr u32 max_prim = 65532;
+	constexpr u32 tail = max_prim - 50;
+	constexpr u32 remaining = 200;
+	const u32 chunk = GSChunkedKick::TriangleStripChunkCountToVertexLimit(remaining, tail, max_prim);
+	EXPECT_EQ(chunk, 50u);
+	EXPECT_TRUE(GSChunkedKick::TriangleStripNeedsVertexCountFlush(tail + chunk, max_prim, true));
+	EXPECT_FALSE(GSChunkedKick::TriangleStripNeedsVertexCountFlush(tail + chunk, max_prim, false));
+}
+
+TEST(GSKickChunkedSpriteTests, VertexCountLimitBoundary)
+{
+	constexpr u32 max_prim = 32765;
+	constexpr u32 tail = max_prim - 40;
+	constexpr u32 remaining = 200;
+	const u32 chunk = GSChunkedKick::TriangleStripChunkCountToVertexLimit(remaining, tail, max_prim);
+	EXPECT_EQ(chunk, 40u);
+	EXPECT_EQ(tail + chunk, max_prim);
+	EXPECT_TRUE(GSChunkedKick::TriangleStripNeedsVertexCountFlush(tail + chunk, max_prim, true));
+	EXPECT_FALSE(GSChunkedKick::TriangleStripNeedsVertexCountFlush(tail + chunk, max_prim, false));
+}
+
+TEST(GSKickChunkedListTests, DecidePackedSkipOnCompleting)
+{
+	const GSVector4i scissor(0, 0, 4096, 4096);
+	const GSVector4i xyof = GSVector4i::zero();
+	GIFPackedReg r[3 * 4];
+	std::memset(r, 0, sizeof(r));
+	r[2].XYZF2.X = 100 << 4;
+	r[2].XYZF2.Y = 100 << 4;
+	r[5].XYZF2.X = 120 << 4;
+	r[5].XYZF2.Y = 180 << 4;
+	r[8].XYZF2.X = 150 << 4;
+	r[8].XYZF2.Y = 100 << 4;
+	r[8].U32[3] = 0x8000;
+	r[11].XYZF2.X = 180 << 4;
+	r[11].XYZF2.Y = 190 << 4;
+	const GSChunkedKick::DecidedChunk packed = GSChunkedKick::DecidePacked<GS_TRIANGLELIST>(
+		r, 4, nullptr, 0, xyof, scissor, false, true);
+	EXPECT_FALSE(packed.IsAccepted(2));
+	EXPECT_FALSE(packed.IsAccepted(0));
+	EXPECT_EQ(packed.accepted_count, 0u);
+}
