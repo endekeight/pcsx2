@@ -1658,26 +1658,26 @@ TEST(GSKickChunkedTests, AutoFlushPredicateSpritesOnlyPerPrimitive)
 	prim.TME = 1;
 
 	prim.PRIM = GS_SPRITE;
-	EXPECT_FALSE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_SPRITE>(
+	EXPECT_FALSE((GSChunkedKick::CanChunkUnderAutoFlushForPrim<GS_SPRITE>(
 		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
 
 	prim.PRIM = GS_TRIANGLELIST;
-	EXPECT_TRUE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_TRIANGLELIST>(
+	EXPECT_TRUE((GSChunkedKick::CanChunkUnderAutoFlushForPrim<GS_TRIANGLELIST>(
 		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
 
 	prim.PRIM = GS_TRIANGLESTRIP;
-	EXPECT_TRUE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_TRIANGLESTRIP>(
+	EXPECT_TRUE((GSChunkedKick::CanChunkUnderAutoFlushForPrim<GS_TRIANGLESTRIP>(
 		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
 
 	prim.TME = 0;
 	prim.PRIM = GS_SPRITE;
-	EXPECT_TRUE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_SPRITE>(
+	EXPECT_TRUE((GSChunkedKick::CanChunkUnderAutoFlushForPrim<GS_SPRITE>(
 		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
 	prim.PRIM = GS_TRIANGLELIST;
-	EXPECT_TRUE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_TRIANGLELIST>(
+	EXPECT_TRUE((GSChunkedKick::CanChunkUnderAutoFlushForPrim<GS_TRIANGLELIST>(
 		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
 	prim.PRIM = GS_TRIANGLESTRIP;
-	EXPECT_TRUE((GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<GS_TRIANGLESTRIP>(
+	EXPECT_TRUE((GSChunkedKick::CanChunkUnderAutoFlushForPrim<GS_TRIANGLESTRIP>(
 		prim, ctx, GSHWAutoFlushLevel::SpritesOnly)));
 }
 

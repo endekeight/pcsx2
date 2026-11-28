@@ -2008,7 +2008,7 @@ void GSState::KickListSpriteChunkedSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, 
 		if constexpr (auto_flush)
 		{
 			const GSHWAutoFlushLevel af_level = GSIsHardwareRenderer() ? GSConfig.UserHacks_AutoFlush : GSHWAutoFlushLevel::Enabled;
-			if (!GSChunkedKick::CanChunkTriangleStripUnderAutoFlush<prim>(*PRIM, *m_context, af_level))
+			if (!GSChunkedKick::CanChunkUnderAutoFlushForPrim<prim>(*PRIM, *m_context, af_level))
 			{
 #if GS_KICK_VERIFY
 				if (count_stats)

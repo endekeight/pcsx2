@@ -834,8 +834,77 @@ inline GIFRegTEX0 GetTex0LayerForContext(const GSDrawingContext& ctx, u32 lod)
 	return TEX0;
 }
 
-template <u32 prim_type = GS_TRIANGLESTRIP>
 inline bool CanChunkTriangleStripUnderAutoFlush(
+	const GIFRegPRIM& prim,
+	const GSDrawingContext& ctx,
+	GSHWAutoFlushLevel auto_flush_level)
+{
+	if (!prim.TME || auto_flush_level == GSHWAutoFlushLevel::SpritesOnly)
+		return true;
+
+	const u32 fmsk = FrameSwizzleMask(ctx.FRAME.PSM);
+	if (!(ChannelMaskForPSM(ctx.TEX0.PSM) &
+			ChannelMaskForPSM(ctx.FRAME.PSM, ctx.FRAME.FBMSK | ~fmsk)))
+		return true;
+
+	bool frame_addr_hit = false;
+	bool zbuf_addr_hit = false;
+	const bool possible_mip_map = ctx.TEX1.MXL > 0 && ctx.TEX1.MMIN >= 2 && ctx.TEX1.MMIN <= 5;
+	int min_possible_layer = 0;
+	int max_possible_layer = 0;
+	if (possible_mip_map)
+	{
+		if (ctx.TEX1.MXL > 6)
+			return false;
+
+		const int mxl = static_cast<int>(ctx.TEX1.MXL);
+		if (ctx.TEX1.LCM)
+		{
+			min_possible_layer = std::clamp(ctx.TEX1.K >> 4, 0, mxl);
+			max_possible_layer = std::clamp((ctx.TEX1.K + 0xF) >> 4, 0, mxl);
+		}
+		else
+		{
+			max_possible_layer = mxl;
+		}
+	}
+
+	GIFRegTEX0 TEX0_hit = {};
+	const u32 frame_block = ctx.FRAME.Block();
+	const u32 zbuf_block = ctx.ZBUF.Block();
+	for (int tex_layer = min_possible_layer; tex_layer <= max_possible_layer; ++tex_layer)
+	{
+		TEX0_hit = GetTex0LayerForContext(ctx, static_cast<u32>(tex_layer));
+		if (TEX0_hit.TBP0 == frame_block)
+		{
+			frame_addr_hit = true;
+			break;
+		}
+		if (TEX0_hit.TBP0 == zbuf_block)
+		{
+			zbuf_addr_hit = true;
+			break;
+		}
+	}
+
+	const bool frame_hit = frame_addr_hit &&
+		                   !(ctx.TEST.ATE && ctx.TEST.ATST == 0 && ctx.TEST.AFAIL == 2) &&
+		                   ((ctx.FRAME.FBMSK & fmsk) != fmsk);
+	const bool z_needed = !(ctx.TEST.ATE && ctx.TEST.ATST == 0 && ctx.TEST.AFAIL != 2) && !ctx.ZBUF.ZMSK;
+	const bool zbuf_hit = zbuf_addr_hit && z_needed;
+	if (!frame_hit && !zbuf_hit)
+		return true;
+
+	const u32 frame_z_psm = frame_hit ? ctx.FRAME.PSM : ctx.ZBUF.PSM;
+	const u32 frame_z_bp = frame_hit ? frame_block : zbuf_block;
+	if (!HasSharedBitsForPSM(frame_z_bp, frame_z_psm, TEX0_hit.TBP0, TEX0_hit.PSM))
+		return true;
+
+	return false;
+}
+
+template <u32 prim_type>
+inline bool CanChunkUnderAutoFlushForPrim(
 	const GIFRegPRIM& prim,
 	const GSDrawingContext& ctx,
 	GSHWAutoFlushLevel auto_flush_level)
