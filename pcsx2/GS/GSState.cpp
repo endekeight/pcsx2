@@ -2277,6 +2277,21 @@ bool GSState::KickVerifyCompare(const KickVerifySnap& live, const KickVerifySnap
 		std::abort();
 	}
 
+#if GS_KICK_FUSED_BOUNDS
+	// needs proper testing
+	if (std::memcmp(&live.fmm_acc, &ref.fmm_acc, sizeof(live.fmm_acc)) != 0 ||
+		live.fmm_watermark != ref.fmm_watermark ||
+		live.fmm_valid != ref.fmm_valid ||
+		live.fmm_tme != ref.fmm_tme ||
+		live.fmm_fst != ref.fmm_fst ||
+		live.fmm_iip != ref.fmm_iip ||
+		live.fmm_color != ref.fmm_color)
+	{
+		m_kv.mm_fmm++;
+		m_kv.mismatch_runs++;
+	}
+#endif
+
 	const u32 num_indices = live.f.idx_tail;
 	for (u32 i = 0; i < num_indices; ++i)
 	{
@@ -2564,20 +2579,6 @@ void GSState::KickVerifyRun(const GIFPackedReg* RESTRICT r, u32 size)
 	{
 		KickVerifyCapture(m_kv.ref, 0, m_max_vertex_count + 3, 0, (m_max_vertex_count + 3) * 6);
 		KickVerifyCompare(m_kv.end, m_kv.ref, "end", 0);
-#if GS_KICK_FUSED_BOUNDS
-		// needs proper testing
-		if (std::memcmp(&m_kv.end.fmm_acc, &m_kv.ref.fmm_acc, sizeof(m_kv.end.fmm_acc)) != 0 ||
-			m_kv.end.fmm_watermark != m_kv.ref.fmm_watermark ||
-			m_kv.end.fmm_valid != m_kv.ref.fmm_valid ||
-			m_kv.end.fmm_tme != m_kv.ref.fmm_tme ||
-			m_kv.end.fmm_fst != m_kv.ref.fmm_fst ||
-			m_kv.end.fmm_iip != m_kv.ref.fmm_iip ||
-			m_kv.end.fmm_color != m_kv.ref.fmm_color)
-		{
-			m_kv.mm_fmm++;
-			m_kv.mismatch_runs++;
-		}
-#endif
 	}
 
 	KickVerifyRestore(m_kv.end);
