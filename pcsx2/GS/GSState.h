@@ -30,9 +30,9 @@
 #define GS_KICK_CHUNKED 1
 #endif
 
-// Chunked vertex kick for triangle lists and sprites. Ships 0.
+// Chunked vertex kick for triangle lists and sprites. Ships 1.
 #ifndef GS_KICK_ALL_PRIMITIVES
-#define GS_KICK_ALL_PRIMITIVES 0
+#define GS_KICK_ALL_PRIMITIVES 1
 #endif
 
 // Differential verification: compares vertex-kick results against the legacy per-vertex path. Ships 0.
@@ -40,9 +40,9 @@
 #define GS_KICK_VERIFY 0
 #endif
 
-// Fold vertex-trace min/max into index emission for triangle lists and strips. Ships 0.
+// Fold vertex-trace min/max into index emission for triangle lists and strips. Ships 1.
 #ifndef GS_KICK_FUSED_BOUNDS
-#define GS_KICK_FUSED_BOUNDS 0
+#define GS_KICK_FUSED_BOUNDS 1
 #endif
 
 // Diagnostic self-test: corrupts one compared field to verify the differential check detects mismatches. Ships 0.
@@ -50,9 +50,9 @@
 #define GS_KICK_VERIFY_MUTATE 0
 #endif
 
-// Arm non-sprite GIF handlers without auto flush under SpritesOnly. Ships 0.
+// Arm non-sprite GIF handlers without auto flush under SpritesOnly. Ships 1.
 #ifndef GS_AUTO_FLUSH_BYPASS_NON_SPRITE
-#define GS_AUTO_FLUSH_BYPASS_NON_SPRITE 0
+#define GS_AUTO_FLUSH_BYPASS_NON_SPRITE 1
 #endif
 
 #if GS_PARSE_STATS || GS_KICK_VERIFY

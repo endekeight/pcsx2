@@ -9,9 +9,9 @@
 #include "GS/GSRegs.h"
 #include "MTGS.h"
 
-// Scalar 64-bit GIF A+D nibble test. Ships 0.
+// Scalar 64-bit GIF A+D nibble test. Ships 1.
 #ifndef GS_GIF_SCALAR_HAS_AD
-#define GS_GIF_SCALAR_HAS_AD 0
+#define GS_GIF_SCALAR_HAS_AD 1
 #endif
 #if GS_GIF_SCALAR_HAS_AD
 #include "GifTagHasAD.h"
