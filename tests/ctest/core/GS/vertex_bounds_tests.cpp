@@ -613,3 +613,37 @@ TEST(VertexBounds, WatermarkLoweredRefold)
 	EXPECT_TRUE(SameResult(r1, scan));
 	EXPECT_TRUE(SameResult(r2, scan));
 }
+
+TEST(VertexBounds, SignedZeroScanPairingFlatShaded)
+{
+#ifndef ARCH_ARM64
+	GTEST_SKIP() << "order-dependent signed-zero min/max on x86";
+#endif
+	const GSVector4i xyof(2048, 2048);
+	const float n0 = -0.0f;
+	const float p0 = +0.0f;
+	const u16 idx[] = {0, 1, 2, 3, 4, 5};
+	GSVertex verts[6] = {
+		MakeVert(16, 32, 1, 1, 2, 3, 4, 1.0f, 1.0f, 1.0f, 8, 16, 0),
+		MakeVert(48, 64, 2, 5, 6, 7, 8, 1.0f, 1.0f, 1.0f, 24, 32, 0),
+		MakeVert(80, 96, 3, 9, 10, 11, 12, n0, 1.0f, 1.0f, 40, 48, 0),
+		MakeVert(112, 128, 4, 13, 14, 15, 16, 1.0f, 1.0f, 1.0f, 56, 64, 0),
+		MakeVert(144, 160, 5, 17, 18, 19, 20, p0, 1.0f, 1.0f, 72, 80, 0),
+		MakeVert(176, 192, 6, 21, 22, 23, 24, 1.0f, 1.0f, 1.0f, 88, 96, 0),
+	};
+	const bool tme = true;
+	const bool fst = false;
+	const bool iip = false;
+	const bool color = true;
+	GSVertexBounds::Acc acc;
+	u32 watermark = 0;
+	bool valid = false;
+	GSVertexBounds::FoldNewIndices(acc, watermark, valid, verts, idx, 0, 6, tme, fst, iip);
+	ASSERT_TRUE(valid);
+	GSVertexBounds::Result fused;
+	GSVertexBounds::Finish(acc, tme, fst, color, xyof, 8, 8, fused);
+	const ScanResult scan = ReferenceScan(verts, idx, 6, tme, fst, iip, color, xyof, 8, 8);
+	EXPECT_EQ(memcmp(&fused.min_t, &scan.min_t, sizeof(GSVector4)), 0);
+	EXPECT_EQ(memcmp(&fused.max_t, &scan.max_t, sizeof(GSVector4)), 0);
+	EXPECT_TRUE(SameResult(fused, scan));
+}

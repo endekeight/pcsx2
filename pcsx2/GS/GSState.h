@@ -40,12 +40,18 @@
 #define GS_KICK_VERIFY 0
 #endif
 
-// Fold vertex-trace min/max into index emission for triangle lists and strips. Ships 1.
+// Fold vertex-trace min/max into index emission for triangle lists and strips. Ships 1 on ARM64.
+// x86 _mm_min_ps/_mm_max_ps return the second operand on equal inputs, so -0/+0 depends on
+// fold vs scan order; ARM64 vminq_f32/vmaxq_f32 order -0 < +0 and are order-independent.
 #ifndef GS_KICK_FUSED_BOUNDS
+#if defined(ARCH_ARM64)
 #define GS_KICK_FUSED_BOUNDS 1
+#else
+#define GS_KICK_FUSED_BOUNDS 0
+#endif
 #endif
 
-// Diagnostic self-test: corrupts one compared field to verify the differential check detects mismatches. Ships 0.
+// Diagnostic self-test: 1 corrupts xy[0]; 2 corrupts one live fold field once. Ships 0.
 #ifndef GS_KICK_VERIFY_MUTATE
 #define GS_KICK_VERIFY_MUTATE 0
 #endif
@@ -300,6 +306,15 @@ protected:
 		std::vector<u16> idx;
 		u32 reason = 0;
 		u32 max_vertex_count = 0;
+#if GS_KICK_FUSED_BOUNDS
+		GSVertexBounds::Acc fmm_acc{};
+		u32 fmm_watermark = 0;
+		bool fmm_valid = false;
+		u8 fmm_tme = 0;
+		u8 fmm_fst = 0;
+		u8 fmm_iip = 0;
+		u8 fmm_color = 0;
+#endif
 	};
 
 	struct KickVerify
@@ -321,7 +336,7 @@ protected:
 		u64 grow_runs = 0, mm_grow = 0;
 		u64 kicks_unverified = 0;
 		u64 mismatch_runs = 0;
-		u64 mm_fields = 0, mm_prev_env = 0, mm_vtx = 0, mm_idx = 0, mm_flush_count = 0, mm_flush_reason = 0, mm_packet = 0;
+		u64 mm_fields = 0, mm_prev_env = 0, mm_vtx = 0, mm_idx = 0, mm_flush_count = 0, mm_flush_reason = 0, mm_packet = 0, mm_fmm = 0;
 		u64 details = 0;
 		u64 chunk_calls = 0;
 		u64 chunk_verts = 0;

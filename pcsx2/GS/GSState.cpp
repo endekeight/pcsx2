@@ -2195,6 +2195,16 @@ void GSState::KickVerifyCapture(KickVerifySnap& s, u32 vtx_begin, u32 vtx_end, u
 	s.idx.resize(icount);
 	if (icount > 0)
 		std::memcpy(s.idx.data(), m_index->buff + idx_begin, icount * sizeof(u16));
+
+#if GS_KICK_FUSED_BOUNDS
+	s.fmm_acc = m_vertex->fmm_acc;
+	s.fmm_watermark = m_vertex->fmm_watermark;
+	s.fmm_valid = m_vertex->fmm_valid;
+	s.fmm_tme = m_vertex->fmm_tme;
+	s.fmm_fst = m_vertex->fmm_fst;
+	s.fmm_iip = m_vertex->fmm_iip;
+	s.fmm_color = m_vertex->fmm_color;
+#endif
 }
 
 void GSState::KickVerifyRestore(const KickVerifySnap& s)
@@ -2221,6 +2231,16 @@ void GSState::KickVerifyRestore(const KickVerifySnap& s)
 
 	if (!s.idx.empty())
 		std::memcpy(m_index->buff + s.idx_begin, s.idx.data(), s.idx.size() * sizeof(u16));
+
+#if GS_KICK_FUSED_BOUNDS
+	m_vertex->fmm_acc = s.fmm_acc;
+	m_vertex->fmm_watermark = s.fmm_watermark;
+	m_vertex->fmm_valid = s.fmm_valid;
+	m_vertex->fmm_tme = s.fmm_tme;
+	m_vertex->fmm_fst = s.fmm_fst;
+	m_vertex->fmm_iip = s.fmm_iip;
+	m_vertex->fmm_color = s.fmm_color;
+#endif
 }
 
 bool GSState::KickVerifyCompare(const KickVerifySnap& live, const KickVerifySnap& ref, const char* point, u32 k)
@@ -2343,7 +2363,7 @@ void GSState::KickVerifyLiveLoop(const GIFPackedReg* RESTRICT r, u32 size)
 		if (size >= 18 && !GSConfig.UserHacks_DrawBuffering)
 		{
 			KickTriangleStripChunkedSTQRGBAXYZF2<auto_flush>(r, size);
-#if GS_KICK_VERIFY_MUTATE
+#if GS_KICK_VERIFY_MUTATE == 1
 			if (m_kv.recording)
 				m_vertex->xy[0] = m_vertex->xy[0].add32(GSVector4i(1, 0, 0, 0));
 #endif
@@ -2367,7 +2387,7 @@ void GSState::KickVerifyLiveLoop(const GIFPackedReg* RESTRICT r, u32 size)
 		if (size >= 18 && !GSConfig.UserHacks_DrawBuffering)
 		{
 			KickListSpriteChunkedSTQRGBAXYZF2<prim, auto_flush>(r, size);
-#if GS_KICK_VERIFY_MUTATE
+#if GS_KICK_VERIFY_MUTATE == 1
 			if (m_kv.recording)
 				m_vertex->xy[0] = m_vertex->xy[0].add32(GSVector4i(1, 0, 0, 0));
 #endif
@@ -2413,7 +2433,7 @@ void GSState::KickVerifyLiveLoop(const GIFPackedReg* RESTRICT r, u32 size)
 
 	m_q = r[-3].STQ.Q;
 
-#if GS_KICK_VERIFY_MUTATE
+#if GS_KICK_VERIFY_MUTATE == 1
 	if (m_kv.recording)
 		m_vertex->xy[0] = m_vertex->xy[0].add32(GSVector4i(1, 0, 0, 0));
 #endif
@@ -2490,6 +2510,18 @@ void GSState::KickVerifyRun(const GIFPackedReg* RESTRICT r, u32 size)
 		return;
 	}
 
+#if GS_KICK_VERIFY_MUTATE == 2 && GS_KICK_FUSED_BOUNDS
+	{
+		static bool fmm_mutated_once = false;
+		if (!fmm_mutated_once)
+		{
+			// needs proper testing
+			m_vertex->fmm_watermark += 1u;
+			fmm_mutated_once = true;
+		}
+	}
+#endif
+
 	const bool flushed = (m_kv.pre_used != 0);
 	if (!flushed)
 		KickVerifyCapture(m_kv.end, 0, m_max_vertex_count + 3, 0, (m_max_vertex_count + 3) * 6);
@@ -2532,6 +2564,20 @@ void GSState::KickVerifyRun(const GIFPackedReg* RESTRICT r, u32 size)
 	{
 		KickVerifyCapture(m_kv.ref, 0, m_max_vertex_count + 3, 0, (m_max_vertex_count + 3) * 6);
 		KickVerifyCompare(m_kv.end, m_kv.ref, "end", 0);
+#if GS_KICK_FUSED_BOUNDS
+		// needs proper testing
+		if (std::memcmp(&m_kv.end.fmm_acc, &m_kv.ref.fmm_acc, sizeof(m_kv.end.fmm_acc)) != 0 ||
+			m_kv.end.fmm_watermark != m_kv.ref.fmm_watermark ||
+			m_kv.end.fmm_valid != m_kv.ref.fmm_valid ||
+			m_kv.end.fmm_tme != m_kv.ref.fmm_tme ||
+			m_kv.end.fmm_fst != m_kv.ref.fmm_fst ||
+			m_kv.end.fmm_iip != m_kv.ref.fmm_iip ||
+			m_kv.end.fmm_color != m_kv.ref.fmm_color)
+		{
+			m_kv.mm_fmm++;
+			m_kv.mismatch_runs++;
+		}
+#endif
 	}
 
 	KickVerifyRestore(m_kv.end);
