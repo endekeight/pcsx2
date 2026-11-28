@@ -562,6 +562,7 @@ set(pcsx2GSHeaders
 	GS/GSState.h
 	GS/GSAutoFlushArming.h
 	GS/GSVertexKickChunked.h
+	GS/GSVertexBounds.h
 	GS/GSTables.h
 	GS/GSUtil.h
 	GS/GSVector.h

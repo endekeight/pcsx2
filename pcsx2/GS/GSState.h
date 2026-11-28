@@ -40,6 +40,11 @@
 #define GS_KICK_VERIFY 0
 #endif
 
+// Fold vertex-trace min/max into index emission for triangle lists and strips. Ships 0.
+#ifndef GS_KICK_FUSED_BOUNDS
+#define GS_KICK_FUSED_BOUNDS 0
+#endif
+
 // Diagnostic self-test: corrupts one compared field to verify the differential check detects mismatches. Ships 0.
 #ifndef GS_KICK_VERIFY_MUTATE
 #define GS_KICK_VERIFY_MUTATE 0
@@ -55,6 +60,9 @@
 #endif
 #if GS_KICK_VERIFY
 #include <vector>
+#endif
+#if GS_KICK_FUSED_BOUNDS
+#include "GS/GSVertexBounds.h"
 #endif
 
 #if GS_GIF_LAYOUT_STATS
@@ -321,7 +329,11 @@ protected:
 		u64 chunk_bail_drawbuf = 0;
 		u64 chunk_bail_remainder = 0;
 		u64 chunk_bail_room = 0;
+		u64 fused_used = 0;
+		u64 fused_fallback = 0;
+		u64 fused_mismatch = 0;
 		std::chrono::steady_clock::time_point last{};
+		std::chrono::steady_clock::time_point fmm_last{};
 	};
 
 	KickVerify m_kv;
@@ -350,6 +362,15 @@ protected:
 		u32 xy_tail;
 		GSVector4i xy[4];
 		GSVector4i xyhead;
+#if GS_KICK_FUSED_BOUNDS
+		GSVertexBounds::Acc fmm_acc;
+		u32 fmm_watermark = 0;
+		bool fmm_valid = false;
+		u8 fmm_tme = 0;
+		u8 fmm_fst = 0;
+		u8 fmm_iip = 0;
+		u8 fmm_color = 0;
+#endif
 	};
 
 	GSVertexBuff m_vertex_buffers[MAX_DRAW_BUFFERS];
