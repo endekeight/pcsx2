@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "GS/GSState.h"
+#if GS_AUTO_FLUSH_BYPASS_NON_SPRITE
+#include "GS/GSAutoFlushArming.h"
+#endif
 #include "GS/GSDump.h"
 #include "GS/GSGL.h"
 #include "GS/GSPerfMon.h"
@@ -217,6 +220,46 @@ void GSState::Reset(bool hardware_reset)
 	m_perfmon_frame.Reset();
 }
 
+#if GS_AUTO_FLUSH_BYPASS_NON_SPRITE
+template <bool auto_flush, bool sprites_only>
+void GSState::SetPrimHandlers()
+{
+	// needs proper testing
+#define SetHandlerXYZ(P, auto_flush) \
+	m_fpGIFPackedRegHandlerXYZ[P][0] = &GSState::GIFPackedRegHandlerXYZF2<P, 0, auto_flush>; \
+	m_fpGIFPackedRegHandlerXYZ[P][1] = &GSState::GIFPackedRegHandlerXYZF2<P, 1, auto_flush>; \
+	m_fpGIFPackedRegHandlerXYZ[P][2] = &GSState::GIFPackedRegHandlerXYZ2<P, 0, auto_flush>; \
+	m_fpGIFPackedRegHandlerXYZ[P][3] = &GSState::GIFPackedRegHandlerXYZ2<P, 1, auto_flush>; \
+	m_fpGIFRegHandlerXYZ[P][0] = &GSState::GIFRegHandlerXYZF2<P, 0, auto_flush>; \
+	m_fpGIFRegHandlerXYZ[P][1] = &GSState::GIFRegHandlerXYZF2<P, 1, auto_flush>; \
+	m_fpGIFRegHandlerXYZ[P][2] = &GSState::GIFRegHandlerXYZ2<P, 0, auto_flush>; \
+	m_fpGIFRegHandlerXYZ[P][3] = &GSState::GIFRegHandlerXYZ2<P, 1, auto_flush>; \
+	m_fpGIFPackedRegHandlerSTQRGBAXYZF2[P] = &GSState::GIFPackedRegHandlerSTQRGBAXYZF2<P, auto_flush>; \
+	m_fpGIFPackedRegHandlerSTQRGBAXYZ2[P] = &GSState::GIFPackedRegHandlerSTQRGBAXYZ2<P, auto_flush>;
+
+	SetHandlerXYZ(GS_POINTLIST, true);
+	SetHandlerXYZ(GS_LINELIST, (GSArmAutoFlushForPrim(GS_LINELIST, auto_flush, sprites_only)));
+	SetHandlerXYZ(GS_LINESTRIP, (GSArmAutoFlushForPrim(GS_LINESTRIP, auto_flush, sprites_only)));
+	SetHandlerXYZ(GS_TRIANGLELIST, (GSArmAutoFlushForPrim(GS_TRIANGLELIST, auto_flush, sprites_only)));
+	SetHandlerXYZ(GS_TRIANGLESTRIP, (GSArmAutoFlushForPrim(GS_TRIANGLESTRIP, auto_flush, sprites_only)));
+	SetHandlerXYZ(GS_TRIANGLEFAN, (GSArmAutoFlushForPrim(GS_TRIANGLEFAN, auto_flush, sprites_only)));
+	SetHandlerXYZ(GS_SPRITE, auto_flush);
+	SetHandlerXYZ(GS_INVALID, (GSArmAutoFlushForPrim(GS_INVALID, auto_flush, sprites_only)));
+
+#undef SetHandlerXYZ
+
+#if GS_GIF_FUSED_LAYOUTS
+	m_fpGIFPackedRegHandlerRGBASTXYZF2[GS_TRIANGLESTRIP] = &GSState::GIFPackedRegHandlerRGBASTXYZF2<GS_TRIANGLESTRIP, GSArmAutoFlushForPrim(GS_TRIANGLESTRIP, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerRGBASTXYZF2[GS_TRIANGLEFAN] = &GSState::GIFPackedRegHandlerRGBASTXYZF2<GS_TRIANGLEFAN, GSArmAutoFlushForPrim(GS_TRIANGLEFAN, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerADSTQRGBAXYZF2[GS_TRIANGLESTRIP] = &GSState::GIFPackedRegHandlerADSTQRGBAXYZF2<GS_TRIANGLESTRIP, GSArmAutoFlushForPrim(GS_TRIANGLESTRIP, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerADSTQRGBAXYZF2[GS_TRIANGLEFAN] = &GSState::GIFPackedRegHandlerADSTQRGBAXYZF2<GS_TRIANGLEFAN, GSArmAutoFlushForPrim(GS_TRIANGLEFAN, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerADSTQRGBAXYZF2[GS_TRIANGLELIST] = &GSState::GIFPackedRegHandlerADSTQRGBAXYZF2<GS_TRIANGLELIST, GSArmAutoFlushForPrim(GS_TRIANGLELIST, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerSTQRGBAXYZ2x4[GS_TRIANGLESTRIP] = &GSState::GIFPackedRegHandlerSTQRGBAXYZ2x4<GS_TRIANGLESTRIP, GSArmAutoFlushForPrim(GS_TRIANGLESTRIP, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerSTQRGBAXYZ2x4[GS_TRIANGLEFAN] = &GSState::GIFPackedRegHandlerSTQRGBAXYZ2x4<GS_TRIANGLEFAN, GSArmAutoFlushForPrim(GS_TRIANGLEFAN, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerSTQRGBAXYZ2x4[GS_TRIANGLELIST] = &GSState::GIFPackedRegHandlerSTQRGBAXYZ2x4<GS_TRIANGLELIST, GSArmAutoFlushForPrim(GS_TRIANGLELIST, auto_flush, sprites_only)>;
+#endif
+}
+#else
 template<bool auto_flush>
 void GSState::SetPrimHandlers()
 {
@@ -254,6 +297,7 @@ void GSState::SetPrimHandlers()
 	m_fpGIFPackedRegHandlerSTQRGBAXYZ2x4[GS_TRIANGLELIST] = &GSState::GIFPackedRegHandlerSTQRGBAXYZ2x4<GS_TRIANGLELIST, auto_flush>;
 #endif
 }
+#endif
 
 static constexpr u32 NumIndicesForPrim(u32 prim)
 {
@@ -751,10 +795,22 @@ void GSState::ResetHandlers()
 	m_fpGIFPackedRegHandlers[GIF_REG_A_D] = &GSState::GIFPackedRegHandlerA_D;
 	m_fpGIFPackedRegHandlers[GIF_REG_NOP] = &GSState::GIFPackedRegHandlerNOP;
 
+#if GS_AUTO_FLUSH_BYPASS_NON_SPRITE
+	if (IsAutoFlushEnabled())
+	{
+		if (GSConfig.UserHacks_AutoFlush == GSHWAutoFlushLevel::SpritesOnly)
+			SetPrimHandlers<true, true>();
+		else
+			SetPrimHandlers<true, false>();
+	}
+	else
+		SetPrimHandlers<false, false>();
+#else
 	if (IsAutoFlushEnabled())
 		SetPrimHandlers<true>();
 	else
 		SetPrimHandlers<false>();
+#endif
 
 	std::fill(std::begin(m_fpGIFRegHandlers), std::end(m_fpGIFRegHandlers), &GSState::GIFRegHandlerNull);
 

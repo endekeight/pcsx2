@@ -40,6 +40,11 @@
 #define GS_KICK_VERIFY_MUTATE 0
 #endif
 
+// Arm non-sprite GIF handlers without auto flush under SpritesOnly. Ships 0.
+#ifndef GS_AUTO_FLUSH_BYPASS_NON_SPRITE
+#define GS_AUTO_FLUSH_BYPASS_NON_SPRITE 0
+#endif
+
 #if GS_PARSE_STATS || GS_KICK_VERIFY
 #include <chrono>
 #endif
@@ -167,7 +172,12 @@ private:
 	void GIFRegHandlerTRXDIR(const GIFReg* RESTRICT r);
 	void GIFRegHandlerHWREG(const GIFReg* RESTRICT r);
 
+#if GS_AUTO_FLUSH_BYPASS_NON_SPRITE
+	template <bool auto_flush, bool sprites_only>
+	void SetPrimHandlers();
+#else
 	template<bool auto_flush> void SetPrimHandlers();
+#endif
 
 	struct GSTransferBuffer
 	{

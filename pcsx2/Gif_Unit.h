@@ -9,6 +9,14 @@
 #include "GS/GSRegs.h"
 #include "MTGS.h"
 
+// Scalar 64-bit GIF A+D nibble test. Ships 0.
+#ifndef GS_GIF_SCALAR_HAS_AD
+#define GS_GIF_SCALAR_HAS_AD 0
+#endif
+#if GS_GIF_SCALAR_HAS_AD
+#include "GifTagHasAD.h"
+#endif
+
 // FIXME common path ?
 #include "common/boost_spsc_queue.hpp"
 
@@ -128,9 +136,14 @@ struct Gif_Tag
 		// get upper nibbles, interleave with lower nibbles, clear upper bits from low nibbles
 		vregs = vandq_u8(vzip1q_u8(vregs, vshrq_n_u8(vregs, 4)), vdupq_n_u8(0x0F));
 
+#if GS_GIF_SCALAR_HAS_AD
+		// needs proper testing
+		hasAD = GifTagHasAD(REGS64);
+#else
 		// compare with GIF_REG_A_D, set hasAD if any lanes passed
 		const uint8x16_t comp = vceqq_u8(vregs, vdupq_n_u8(GIF_REG_A_D));
 		hasAD = vmaxvq_u8(comp) & 1;
+#endif
 
 		// write out unpacked registers
 		vst1q_u8(regs, vregs);
