@@ -30,6 +30,67 @@ namespace
 		u8 f;
 	};
 
+	struct VertexTraceSnap
+	{
+		GS_PRIM_CLASS primclass = GS_INVALID_CLASS;
+		GSVertexTrace::Vertex min{};
+		GSVertexTrace::Vertex max{};
+		u32 eq = 0;
+		u32 nan = 0;
+		bool accurate_stq = false;
+		u32 filter_mmag = 0;
+		u32 filter_mmin = 0;
+		u32 filter_linear = 0;
+		u32 filter_opt_linear = 0;
+		GSVector2 lod{};
+		bool alpha_valid = false;
+	};
+
+	bool TracesEqual(const VertexTraceSnap& a, const VertexTraceSnap& b)
+	{
+		if (a.primclass != b.primclass)
+			return false;
+		if (std::memcmp(&a.min, &b.min, sizeof(GSVertexTrace::Vertex)) != 0)
+			return false;
+		if (std::memcmp(&a.max, &b.max, sizeof(GSVertexTrace::Vertex)) != 0)
+			return false;
+		if (a.eq != b.eq)
+			return false;
+		if (a.nan != b.nan)
+			return false;
+		if (a.accurate_stq != b.accurate_stq)
+			return false;
+		if (a.filter_mmag != b.filter_mmag || a.filter_mmin != b.filter_mmin ||
+			a.filter_linear != b.filter_linear || a.filter_opt_linear != b.filter_opt_linear)
+		{
+			return false;
+		}
+		if (std::memcmp(&a.lod, &b.lod, sizeof(GSVector2)) != 0)
+			return false;
+		if (a.alpha_valid != b.alpha_valid)
+			return false;
+		return true;
+	}
+
+	// KickVerifyFields plus m_prev_env. See KickVerifyCapture at GSState.cpp:2154.
+	struct KickSnap
+	{
+		u32 head = 0;
+		u32 tail = 0;
+		u32 next = 0;
+		u32 xy_tail = 0;
+		GSVector4i xy[4]{};
+		GSVector4i xyhead{};
+		u32 idx_tail = 0;
+		GSVertex v{};
+		float q = 1.0f;
+		GSVector4i temp_draw_rect{};
+		u32 dirty_gs_regs = 0;
+		int backed_up_ctx = 0;
+		u32 texflush_flag = 0;
+		GSDrawingEnvironment prev_env{};
+	};
+
 	struct DrawRecord
 	{
 		GS_PRIM_CLASS primclass = GS_INVALID_CLASS;
@@ -37,6 +98,14 @@ namespace
 		u32 index_tail = 0;
 		std::vector<u16> indices;
 		std::vector<GSVertex> vertices;
+		VertexTraceSnap vt;
+		VertexTraceSnap vt_scan;
+		KickSnap kick;
+		bool fmm_valid = false;
+		bool covers_indices = false;
+		bool fused_would_take = false;
+		bool fused_matched_scan = false;
+		bool restore_ok = false;
 	};
 
 	struct BufferTail
@@ -59,6 +128,81 @@ namespace
 			SetRegsMem(reinterpret_cast<u8*>(&regs));
 		}
 
+		VertexTraceSnap CaptureTrace() const
+		{
+			VertexTraceSnap snap;
+			snap.primclass = m_vt.m_primclass;
+			snap.min = m_vt.m_min;
+			snap.max = m_vt.m_max;
+			snap.eq = m_vt.m_eq.value;
+			snap.nan = m_vt.nan.value;
+			snap.accurate_stq = m_vt.m_accurate_stq;
+			snap.filter_mmag = m_vt.m_filter.mmag;
+			snap.filter_mmin = m_vt.m_filter.mmin;
+			snap.filter_linear = m_vt.m_filter.linear;
+			snap.filter_opt_linear = m_vt.m_filter.opt_linear;
+			snap.lod = m_vt.m_lod;
+			snap.alpha_valid = m_vt.m_alpha.valid;
+			return snap;
+		}
+
+		KickSnap CaptureKick() const
+		{
+			KickSnap snap;
+			snap.head = m_vertex->head;
+			snap.tail = m_vertex->tail;
+			snap.next = m_vertex->next;
+			snap.xy_tail = m_vertex->xy_tail;
+			for (int i = 0; i < 4; i++)
+				snap.xy[i] = m_vertex->xy[i];
+			snap.xyhead = m_vertex->xyhead;
+			snap.idx_tail = m_index->tail;
+			snap.v = m_v;
+			snap.q = m_q;
+			snap.temp_draw_rect = temp_draw_rect;
+			snap.dirty_gs_regs = m_dirty_gs_regs;
+			snap.backed_up_ctx = m_backed_up_ctx;
+			snap.texflush_flag = m_texflush_flag ? 1u : 0u;
+			std::memcpy(&snap.prev_env, &m_prev_env, sizeof(m_prev_env));
+			return snap;
+		}
+
+		bool CoversCurrentIndices() const
+		{
+#if GS_KICK_FUSED_BOUNDS
+			return GSVertexBounds::CoversIndices(
+				m_vertex->fmm_watermark, m_index->buff, static_cast<int>(m_index->tail));
+#else
+			return false;
+#endif
+		}
+
+		bool WouldTakeFusedBranch() const
+		{
+#if GS_KICK_FUSED_BOUNDS
+			const GS_PRIM_CLASS primclass = GSUtil::GetPrimClass(PRIM->PRIM);
+			if (primclass != GS_TRIANGLE_CLASS || PRIM->PRIM == GS_TRIANGLEFAN)
+				return false;
+			const u32 iip = PRIM->IIP;
+			const u32 tme = PRIM->TME;
+			const u32 fst = PRIM->FST;
+			const u32 color = !(PRIM->TME && m_context->TEX0.TFX == TFX_DECAL && m_context->TEX0.TCC);
+			const bool tme_b = tme != 0;
+			const bool fst_b = tme_b && (fst != 0);
+			const bool iip_b = iip != 0;
+			const bool color_b = color != 0;
+			if (!m_vertex->fmm_valid || m_vertex->fmm_tme != static_cast<u8>(tme_b) ||
+				m_vertex->fmm_fst != static_cast<u8>(fst_b) || m_vertex->fmm_iip != static_cast<u8>(iip_b) ||
+				m_vertex->fmm_color != static_cast<u8>(color_b))
+			{
+				return false;
+			}
+			return CoversCurrentIndices();
+#else
+			return false;
+#endif
+		}
+
 		void Draw() override
 		{
 			DrawRecord rec;
@@ -69,6 +213,26 @@ namespace
 			rec.vertices.resize(m_index->tail);
 			for (u32 i = 0; i < m_index->tail; i++)
 				rec.vertices[i] = m_vertex->buff[m_index->buff[i]];
+			rec.kick = CaptureKick();
+#if GS_KICK_FUSED_BOUNDS
+			rec.fmm_valid = m_vertex->fmm_valid;
+			rec.covers_indices = CoversCurrentIndices();
+#endif
+			rec.fused_would_take = WouldTakeFusedBranch();
+			rec.vt = CaptureTrace();
+#if GS_KICK_FUSED_BOUNDS
+			const bool saved_fmm_valid = m_vertex->fmm_valid;
+			m_vertex->fmm_valid = false;
+			m_vt.Update(m_vertex->buff, m_index->buff, m_vertex->tail, m_index->tail, GSUtil::GetPrimClass(PRIM->PRIM));
+			rec.vt_scan = CaptureTrace();
+			m_vertex->fmm_valid = saved_fmm_valid;
+			m_vt.Update(m_vertex->buff, m_index->buff, m_vertex->tail, m_index->tail, GSUtil::GetPrimClass(PRIM->PRIM));
+			rec.restore_ok = TracesEqual(CaptureTrace(), rec.vt);
+#else
+			rec.vt_scan = rec.vt;
+			rec.restore_ok = true;
+#endif
+			rec.fused_matched_scan = rec.fused_would_take && TracesEqual(rec.vt, rec.vt_scan);
 			draws.push_back(std::move(rec));
 		}
 
@@ -230,7 +394,7 @@ namespace
 			v.g = 0x40;
 			v.b = 0x20;
 			v.a = 0x80;
-			v.z = 1;
+			v.z = i + 1;
 			v.f = 0;
 		}
 		return verts;
@@ -334,6 +498,133 @@ namespace
 		return true;
 	}
 
+	bool PrevEnvRegsEqual(const GSDrawingEnvironment& a, const GSDrawingEnvironment& b)
+	{
+		if (std::memcmp(&a.PRIM, &b.PRIM, sizeof(a.PRIM)) != 0)
+			return false;
+		if (std::memcmp(&a.PRMODE, &b.PRMODE, sizeof(a.PRMODE)) != 0)
+			return false;
+		if (std::memcmp(&a.PRMODECONT, &b.PRMODECONT, sizeof(a.PRMODECONT)) != 0)
+			return false;
+		if (std::memcmp(&a.TEXCLUT, &b.TEXCLUT, sizeof(a.TEXCLUT)) != 0)
+			return false;
+		if (std::memcmp(&a.SCANMSK, &b.SCANMSK, sizeof(a.SCANMSK)) != 0)
+			return false;
+		if (std::memcmp(&a.TEXA, &b.TEXA, sizeof(a.TEXA)) != 0)
+			return false;
+		if (std::memcmp(&a.FOGCOL, &b.FOGCOL, sizeof(a.FOGCOL)) != 0)
+			return false;
+		if (std::memcmp(&a.DIMX, &b.DIMX, sizeof(a.DIMX)) != 0)
+			return false;
+		if (std::memcmp(&a.DTHE, &b.DTHE, sizeof(a.DTHE)) != 0)
+			return false;
+		if (std::memcmp(&a.COLCLAMP, &b.COLCLAMP, sizeof(a.COLCLAMP)) != 0)
+			return false;
+		if (std::memcmp(&a.PABE, &b.PABE, sizeof(a.PABE)) != 0)
+			return false;
+		if (std::memcmp(&a.BITBLTBUF, &b.BITBLTBUF, sizeof(a.BITBLTBUF)) != 0)
+			return false;
+		if (std::memcmp(&a.TRXDIR, &b.TRXDIR, sizeof(a.TRXDIR)) != 0)
+			return false;
+		if (std::memcmp(&a.TRXPOS, &b.TRXPOS, sizeof(a.TRXPOS)) != 0)
+			return false;
+		if (std::memcmp(&a.TRXREG, &b.TRXREG, sizeof(a.TRXREG)) != 0)
+			return false;
+		for (int i = 0; i < 2; i++)
+		{
+			const GSDrawingContext& ca = a.CTXT[i];
+			const GSDrawingContext& cb = b.CTXT[i];
+			if (std::memcmp(&ca.XYOFFSET, &cb.XYOFFSET, sizeof(ca.XYOFFSET)) != 0)
+				return false;
+			if (std::memcmp(&ca.TEX0, &cb.TEX0, sizeof(ca.TEX0)) != 0)
+				return false;
+			if (std::memcmp(&ca.TEX1, &cb.TEX1, sizeof(ca.TEX1)) != 0)
+				return false;
+			if (std::memcmp(&ca.CLAMP, &cb.CLAMP, sizeof(ca.CLAMP)) != 0)
+				return false;
+			if (std::memcmp(&ca.MIPTBP1, &cb.MIPTBP1, sizeof(ca.MIPTBP1)) != 0)
+				return false;
+			if (std::memcmp(&ca.MIPTBP2, &cb.MIPTBP2, sizeof(ca.MIPTBP2)) != 0)
+				return false;
+			if (std::memcmp(&ca.SCISSOR, &cb.SCISSOR, sizeof(ca.SCISSOR)) != 0)
+				return false;
+			if (std::memcmp(&ca.ALPHA, &cb.ALPHA, sizeof(ca.ALPHA)) != 0)
+				return false;
+			if (std::memcmp(&ca.TEST, &cb.TEST, sizeof(ca.TEST)) != 0)
+				return false;
+			if (std::memcmp(&ca.FBA, &cb.FBA, sizeof(ca.FBA)) != 0)
+				return false;
+			if (std::memcmp(&ca.FRAME, &cb.FRAME, sizeof(ca.FRAME)) != 0)
+				return false;
+			if (std::memcmp(&ca.ZBUF, &cb.ZBUF, sizeof(ca.ZBUF)) != 0)
+				return false;
+			if (!ca.scissor.in.eq(cb.scissor.in) || !ca.scissor.cull.eq(cb.scissor.cull) || !ca.scissor.xyof.eq(cb.scissor.xyof))
+				return false;
+		}
+		return true;
+	}
+
+	const char* KickSnapMismatch(const KickSnap& live, const KickSnap& ref)
+	{
+		if (live.head != ref.head)
+			return "head";
+		if (live.tail != ref.tail)
+			return "tail";
+		if (live.next != ref.next)
+			return "next";
+		if (live.xy_tail != ref.xy_tail)
+			return "xy_tail";
+		if (!live.xy[0].eq(ref.xy[0]))
+			return "xy[0]";
+		if (!live.xy[1].eq(ref.xy[1]))
+			return "xy[1]";
+		if (!live.xy[2].eq(ref.xy[2]))
+			return "xy[2]";
+		if (!live.xy[3].eq(ref.xy[3]))
+			return "xy[3]";
+		if (!live.xyhead.eq(ref.xyhead))
+			return "xyhead";
+		if (live.idx_tail != ref.idx_tail)
+			return "idx_tail";
+		if (std::memcmp(&live.v, &ref.v, sizeof(GSVertex)) != 0)
+			return "v";
+		if (live.q != ref.q)
+			return "q";
+		if (!live.temp_draw_rect.eq(ref.temp_draw_rect))
+			return "temp_draw_rect";
+		if (live.dirty_gs_regs != ref.dirty_gs_regs)
+			return "dirty_gs_regs";
+		if (live.backed_up_ctx != ref.backed_up_ctx)
+			return "backed_up_ctx";
+		if (live.texflush_flag != ref.texflush_flag)
+			return "texflush_flag";
+		if (!PrevEnvRegsEqual(live.prev_env, ref.prev_env))
+			return "prev_env";
+		return nullptr;
+	}
+
+	u32 CountFusedWouldTake(const std::vector<DrawRecord>& draws)
+	{
+		u32 n = 0;
+		for (const DrawRecord& rec : draws)
+		{
+			if (rec.fused_would_take)
+				n++;
+		}
+		return n;
+	}
+
+	u32 CountFusedMatchedScan(const std::vector<DrawRecord>& draws)
+	{
+		u32 n = 0;
+		for (const DrawRecord& rec : draws)
+		{
+			if (rec.fused_matched_scan)
+				n++;
+		}
+		return n;
+	}
+
 	bool TailsEqual(const BufferTail& a, const BufferTail& b)
 	{
 		if (a.vertex_head != b.vertex_head || a.vertex_tail != b.vertex_tail || a.vertex_next != b.vertex_next)
@@ -381,21 +672,68 @@ TEST_P(KickAutoFlushIntegration, PackedMatchesScalar)
 	RecordingRenderer path_c;
 	TransferPacket(path_c, setup);
 	TransferPacket(path_c, packed);
+	const KickSnap end_kick_c = path_c.CaptureKick();
+	const VertexTraceSnap end_vt_c = path_c.CaptureTrace();
 	path_c.Flush(GSState::GSTRANSFER);
 	const BufferTail tail_c = path_c.CaptureTail();
 
 	RecordingRenderer path_s;
 	TransferPacket(path_s, setup);
 	TransferPacket(path_s, scalar);
+	const KickSnap end_kick_s = path_s.CaptureKick();
+	const VertexTraceSnap end_vt_s = path_s.CaptureTrace();
 	path_s.Flush(GSState::GSTRANSFER);
 	const BufferTail tail_s = path_s.CaptureTail();
 
-	std::fprintf(stderr, "KickAutoFlush %s C=%zu S=%zu\n", c.name, path_c.draws.size(), path_s.draws.size());
+	const u32 fused_c = CountFusedWouldTake(path_c.draws);
+	const u32 fused_matches = CountFusedMatchedScan(path_c.draws);
+	const char* fused_note = "fused";
+	if (c.prim == GS_SPRITE || c.prim == GS_TRIANGLEFAN)
+		fused_note = "scan only";
+	std::fprintf(stderr, "KickAutoFlush %s C=%zu S=%zu fused_c=%u matches=%u %s\n",
+		c.name, path_c.draws.size(), path_s.draws.size(), fused_c, fused_matches, fused_note);
 
 	EXPECT_TRUE(DrawsEqual(path_c.draws, path_s.draws))
 		<< "path C draws=" << path_c.draws.size() << " path S draws=" << path_s.draws.size()
 		<< " level=" << static_cast<int>(c.level) << " prim=" << c.prim;
+	for (size_t i = 0; i < path_c.draws.size(); i++)
+	{
+		EXPECT_TRUE(TracesEqual(path_c.draws[i].vt, path_c.draws[i].vt_scan))
+			<< "path C fused vs scan at draw " << i << " case " << c.name;
+		EXPECT_TRUE(path_c.draws[i].restore_ok)
+			<< "path C restore Update != consumed at draw " << i << " case " << c.name;
+	}
+	for (size_t i = 0; i < path_s.draws.size(); i++)
+	{
+		EXPECT_TRUE(TracesEqual(path_s.draws[i].vt, path_s.draws[i].vt_scan))
+			<< "path S fused vs scan at draw " << i << " case " << c.name;
+		EXPECT_TRUE(path_s.draws[i].restore_ok)
+			<< "path S restore Update != consumed at draw " << i << " case " << c.name;
+	}
+	if (path_c.draws.size() == path_s.draws.size())
+	{
+		for (size_t i = 0; i < path_c.draws.size(); i++)
+		{
+			EXPECT_TRUE(TracesEqual(path_c.draws[i].vt, path_s.draws[i].vt))
+				<< "trace mismatch at draw " << i << " case " << c.name;
+			const char* kick_field = KickSnapMismatch(path_c.draws[i].kick, path_s.draws[i].kick);
+			EXPECT_EQ(kick_field, nullptr)
+				<< "kick-field mismatch at draw " << i << " case " << c.name
+				<< " field=" << (kick_field ? kick_field : "");
+		}
+	}
+	EXPECT_TRUE(TracesEqual(end_vt_c, end_vt_s)) << "end-of-packet trace " << c.name;
+	const char* end_field = KickSnapMismatch(end_kick_c, end_kick_s);
+	EXPECT_EQ(end_field, nullptr)
+		<< "end-of-packet kick " << c.name << " field=" << (end_field ? end_field : "");
 	EXPECT_TRUE(TailsEqual(tail_c, tail_s));
+
+	if (c.level == GSHWAutoFlushLevel::Disabled &&
+		(c.prim == GS_TRIANGLESTRIP || c.prim == GS_TRIANGLELIST))
+	{
+		EXPECT_GT(fused_c, 0u)
+			<< "Disabled strip/list path C never took fused bounds";
+	}
 
 	if (c.level == GSHWAutoFlushLevel::Enabled &&
 		(c.prim == GS_TRIANGLESTRIP || c.prim == GS_TRIANGLELIST || c.prim == GS_TRIANGLEFAN))
