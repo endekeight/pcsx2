@@ -179,6 +179,137 @@ inline DecidedChunk DecideTriangleStripPacked(
 	return DecideTriangleStrip(inputs, n, carried_xy, carried_count, xyof, scissor_cull, scissor_invalid, nativeres, aa1_expand);
 }
 
+// needs proper testing
+template <u32 prim>
+inline void MaybeAcceptPrimitive(
+	DecidedChunk& result,
+	u32 i,
+	const GSVector4i& v0,
+	const GSVector4i& v1,
+	const GSVector4i& v2,
+	u32 vert_skip,
+	bool scissor_invalid,
+	bool nativeres,
+	bool aa1_expand,
+	const GSVector4i& scissor_cull)
+{
+	static_assert(prim == GS_TRIANGLELIST || prim == GS_SPRITE);
+
+	u32 skip = (vert_skip != 0) ? 1u : 0u;
+	skip |= static_cast<u32>(scissor_invalid);
+	if (skip != 0)
+		return;
+
+	GSVector4i bbox;
+	if constexpr (prim == GS_SPRITE)
+		bbox = v0.runion(v1);
+	else
+		bbox = v0.runion(v1).runion(v2);
+
+	if (nativeres)
+	{
+		const GSVector4i interior = (bbox + GSVector4i(0xF, 0xF, -1, -1)) & GSVector4i(~0xF);
+		bbox = interior + GSVector4i(0, 0, 1, 1);
+	}
+	else
+	{
+		bbox -= ((bbox & GSVector4i(0xF)) == GSVector4i(0)) & GSVector4i(0, 0, 1, 1);
+	}
+
+	if (aa1_expand)
+		bbox += GSVector4i(-0x10, -0x10, 0x10, 0x10);
+
+	const GSVector4i bbox_ex = bbox + GSVector4i(0, 0, 1, 1);
+	u32 test = static_cast<u32>(!bbox_ex.rintersects(scissor_cull));
+	test |= static_cast<u32>(bbox.rempty());
+	if constexpr (prim == GS_TRIANGLELIST)
+		test |= static_cast<u32>(v0.eq(v1)) | static_cast<u32>(v1.eq(v2)) | static_cast<u32>(v0.eq(v2));
+
+	if (test != 0)
+		return;
+
+	result.accept[i >> 6] |= (1ULL << (i & 63));
+	const GSVector4i prim_rect = bbox.sra32<4>() + GSVector4i(0, 0, 1, 1);
+	if (result.accepted_count == 0)
+		result.draw_rect = prim_rect;
+	else
+		result.draw_rect = result.draw_rect.runion(prim_rect);
+	result.accepted_count++;
+}
+
+// needs proper testing
+template <u32 prim>
+inline DecidedChunk Decide(
+	const VertexInput* RESTRICT verts,
+	u32 count,
+	const GSVector4i* carried_xy,
+	u32 carried_count,
+	const GSVector4i& xyof,
+	const GSVector4i& scissor_cull,
+	bool scissor_invalid,
+	bool nativeres,
+	bool aa1_expand = false)
+{
+	static_assert(prim == GS_TRIANGLELIST || prim == GS_SPRITE);
+	constexpr u32 nverts = (prim == GS_SPRITE) ? 2u : 3u;
+
+	DecidedChunk result;
+	const u32 n = std::min<u32>(count, kMaxChunkVertices);
+	if (n == 0)
+		return result;
+
+	GSVector4i pending_xy[2];
+	u32 pending_len = std::min<u32>(carried_count, nverts - 1);
+	for (u32 c = 0; c < pending_len; ++c)
+		pending_xy[c] = carried_xy[c];
+
+	for (u32 i = 0; i < n; ++i)
+	{
+		const GSVector4i xy_raw(static_cast<int>(verts[i].x), static_cast<int>(verts[i].y),
+			static_cast<int>(verts[i].x), static_cast<int>(verts[i].y));
+		const GSVector4i xy_i = xy_raw.sub32(xyof);
+
+		if (pending_len + 1 < nverts)
+		{
+			pending_xy[pending_len] = xy_i;
+			pending_len++;
+			continue;
+		}
+
+		const GSVector4i& v0 = xy_i;
+		const GSVector4i& v1 = pending_xy[pending_len - 1];
+		const GSVector4i v2 = (nverts == 3) ? pending_xy[0] : v1;
+		MaybeAcceptPrimitive<prim>(result, i, v0, v1, v2, verts[i].skip, scissor_invalid, nativeres, aa1_expand, scissor_cull);
+		pending_len = 0;
+	}
+
+	return result;
+}
+
+template <u32 prim>
+inline DecidedChunk DecidePacked(
+	const GIFPackedReg* RESTRICT r,
+	u32 count,
+	const GSVector4i* carried_xy,
+	u32 carried_count,
+	const GSVector4i& xyof,
+	const GSVector4i& scissor_cull,
+	bool scissor_invalid,
+	bool nativeres,
+	bool aa1_expand = false)
+{
+	static_assert(prim == GS_TRIANGLELIST || prim == GS_SPRITE);
+	VertexInput inputs[kMaxChunkVertices];
+	const u32 n = std::min<u32>(count, kMaxChunkVertices);
+	for (u32 i = 0; i < n; ++i)
+	{
+		inputs[i].x = r[3 * i + 2].XYZF2.X;
+		inputs[i].y = r[3 * i + 2].XYZF2.Y;
+		inputs[i].skip = r[3 * i + 2].XYZF2.Skip();
+	}
+	return Decide<prim>(inputs, n, carried_xy, carried_count, xyof, scissor_cull, scissor_invalid, nativeres, aa1_expand);
+}
+
 struct ConvertJob
 {
 	u16 from = 0;
@@ -348,6 +479,127 @@ inline PlannedChunk PlanTriangleStrip(
 	plan.next = next;
 	plan.itail = itail;
 	return plan;
+}
+
+// needs proper testing
+template <u32 prim>
+inline PlannedChunk Plan(
+	const u64 accept[2],
+	u32 count,
+	u32 head0,
+	u32 tail0,
+	u32 next0,
+	u32 itail0,
+	u16* RESTRICT idx_buff)
+{
+	static_assert(prim == GS_TRIANGLELIST || prim == GS_SPRITE);
+	constexpr u32 nverts = (prim == GS_SPRITE) ? 2u : 3u;
+
+	PlannedChunk plan;
+	const u32 n = std::min<u32>(count, kMaxChunkVertices);
+
+	u32 head = head0;
+	u32 tail = tail0;
+	u32 next = next0;
+	u32 itail = itail0;
+
+	if (n == 0)
+	{
+		plan.head = head;
+		plan.tail = tail;
+		plan.next = next;
+		plan.itail = itail;
+		return plan;
+	}
+
+	constexpr u32 kUnneededSlot = ~0u;
+	u32 final_slot[kMaxChunkVertices];
+	bool needed[kMaxChunkVertices] = {};
+	for (u32 i = 0; i < n; ++i)
+		final_slot[i] = kUnneededSlot;
+
+	for (u32 i = 0; i < n; ++i)
+	{
+		const u32 slot = tail;
+		tail = tail + 1;
+
+		if (tail - head < nverts)
+		{
+			needed[i] = true;
+			final_slot[i] = slot;
+			continue;
+		}
+
+		const bool accepted = (accept[i >> 6] & (1ULL << (i & 63))) != 0;
+		if (!accepted)
+		{
+			for (u32 w = 0; w < nverts; ++w)
+			{
+				const int v_idx = static_cast<int>(i + w + 1 - nverts);
+				if (v_idx >= 0)
+				{
+					needed[static_cast<u32>(v_idx)] = false;
+					final_slot[static_cast<u32>(v_idx)] = kUnneededSlot;
+				}
+			}
+			tail = head;
+			continue;
+		}
+
+		for (u32 w = 0; w < nverts; ++w)
+		{
+			const int v_idx = static_cast<int>(i + w + 1 - nverts);
+			if (v_idx >= 0)
+			{
+				needed[static_cast<u32>(v_idx)] = true;
+				final_slot[static_cast<u32>(v_idx)] = head + w;
+			}
+		}
+
+		for (u32 w = 0; w < nverts; ++w)
+			idx_buff[itail + w] = static_cast<u16>(head + w);
+		itail += nverts;
+		head = head + nverts;
+		next = head;
+	}
+
+	plan.trailing_from = n;
+	plan.trailing_to = n;
+	plan.trailing_slot = tail;
+
+	for (u32 i = 0; i < n; ++i)
+	{
+		if (!needed[i])
+			continue;
+
+		const u32 slot = final_slot[i];
+		if (plan.job_count > 0)
+		{
+			ConvertJob& prev = plan.jobs[plan.job_count - 1];
+			if (prev.to == i && prev.slot + (prev.to - prev.from) == slot)
+			{
+				prev.to = static_cast<u16>(i + 1);
+				continue;
+			}
+		}
+
+		ConvertJob& job = plan.jobs[plan.job_count++];
+		job.from = static_cast<u16>(i);
+		job.to = static_cast<u16>(i + 1);
+		job.slot = slot;
+	}
+
+	plan.head = head;
+	plan.tail = tail;
+	plan.next = next;
+	plan.itail = itail;
+	return plan;
+}
+
+inline void ApplySpriteProvokingQ(GSVertex* RESTRICT vtx_buff, const u16* RESTRICT idx_buff, u32 idx_begin, u32 idx_end)
+{
+	for (u32 i = idx_begin; i + 1 < idx_end; i += 2)
+		vtx_buff[idx_buff[i]].RGBAQ.Q = vtx_buff[idx_buff[i + 1]].RGBAQ.Q;
 }
 
 enum class DepthLimitMode : u8
@@ -588,6 +840,76 @@ inline bool CanChunkTriangleStripUnderAutoFlush(
 	GSHWAutoFlushLevel auto_flush_level)
 {
 	if (!prim.TME || auto_flush_level == GSHWAutoFlushLevel::SpritesOnly)
+		return true;
+
+	const u32 fmsk = FrameSwizzleMask(ctx.FRAME.PSM);
+	if (!(ChannelMaskForPSM(ctx.TEX0.PSM) &
+			ChannelMaskForPSM(ctx.FRAME.PSM, ctx.FRAME.FBMSK | ~fmsk)))
+		return true;
+
+	bool frame_addr_hit = false;
+	bool zbuf_addr_hit = false;
+	const bool possible_mip_map = ctx.TEX1.MXL > 0 && ctx.TEX1.MMIN >= 2 && ctx.TEX1.MMIN <= 5;
+	int min_possible_layer = 0;
+	int max_possible_layer = 0;
+	if (possible_mip_map)
+	{
+		if (ctx.TEX1.MXL > 6)
+			return false;
+
+		const int mxl = static_cast<int>(ctx.TEX1.MXL);
+		if (ctx.TEX1.LCM)
+		{
+			min_possible_layer = std::clamp(ctx.TEX1.K >> 4, 0, mxl);
+			max_possible_layer = std::clamp((ctx.TEX1.K + 0xF) >> 4, 0, mxl);
+		}
+		else
+		{
+			max_possible_layer = mxl;
+		}
+	}
+
+	GIFRegTEX0 TEX0_hit = {};
+	const u32 frame_block = ctx.FRAME.Block();
+	const u32 zbuf_block = ctx.ZBUF.Block();
+	for (int tex_layer = min_possible_layer; tex_layer <= max_possible_layer; ++tex_layer)
+	{
+		TEX0_hit = GetTex0LayerForContext(ctx, static_cast<u32>(tex_layer));
+		if (TEX0_hit.TBP0 == frame_block)
+		{
+			frame_addr_hit = true;
+			break;
+		}
+		if (TEX0_hit.TBP0 == zbuf_block)
+		{
+			zbuf_addr_hit = true;
+			break;
+		}
+	}
+
+	const bool frame_hit = frame_addr_hit &&
+		                   !(ctx.TEST.ATE && ctx.TEST.ATST == 0 && ctx.TEST.AFAIL == 2) &&
+		                   ((ctx.FRAME.FBMSK & fmsk) != fmsk);
+	const bool z_needed = !(ctx.TEST.ATE && ctx.TEST.ATST == 0 && ctx.TEST.AFAIL != 2) && !ctx.ZBUF.ZMSK;
+	const bool zbuf_hit = zbuf_addr_hit && z_needed;
+	if (!frame_hit && !zbuf_hit)
+		return true;
+
+	const u32 frame_z_psm = frame_hit ? ctx.FRAME.PSM : ctx.ZBUF.PSM;
+	const u32 frame_z_bp = frame_hit ? frame_block : zbuf_block;
+	if (!HasSharedBitsForPSM(frame_z_bp, frame_z_psm, TEX0_hit.TBP0, TEX0_hit.PSM))
+		return true;
+
+	return false;
+}
+
+template <u32 prim_type>
+inline bool CanChunkUnderAutoFlushForPrim(
+	const GIFRegPRIM& prim,
+	const GSDrawingContext& ctx,
+	GSHWAutoFlushLevel auto_flush_level)
+{
+	if (!prim.TME || (auto_flush_level == GSHWAutoFlushLevel::SpritesOnly && prim_type != GS_SPRITE))
 		return true;
 
 	const u32 fmsk = FrameSwizzleMask(ctx.FRAME.PSM);

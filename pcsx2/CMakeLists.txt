@@ -174,6 +174,7 @@ set(pcsx2Headers
 	GameList.h
 	Gif.h
 	Gif_Unit.h
+	GifTagHasAD.h
 	GS.h
 	GSDumpReplayer.h
 	Hardware.h
@@ -559,7 +560,9 @@ set(pcsx2GSHeaders
 	GS/GSPng.h
 	GS/GSRingHeap.h
 	GS/GSState.h
+	GS/GSAutoFlushArming.h
 	GS/GSVertexKickChunked.h
+	GS/GSVertexBounds.h
 	GS/GSTables.h
 	GS/GSUtil.h
 	GS/GSVector.h

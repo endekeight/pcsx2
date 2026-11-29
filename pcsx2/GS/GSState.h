@@ -30,14 +30,35 @@
 #define GS_KICK_CHUNKED 1
 #endif
 
+// Chunked vertex kick for triangle lists and sprites. Ships 1.
+#ifndef GS_KICK_ALL_PRIMITIVES
+#define GS_KICK_ALL_PRIMITIVES 1
+#endif
+
 // Differential verification: compares vertex-kick results against the legacy per-vertex path. Ships 0.
 #ifndef GS_KICK_VERIFY
 #define GS_KICK_VERIFY 0
 #endif
 
-// Diagnostic self-test: corrupts one compared field to verify the differential check detects mismatches. Ships 0.
+// Fold vertex-trace min/max into index emission for triangle lists and strips. Ships 1 on ARM64.
+// x86 _mm_min_ps/_mm_max_ps return the second operand on equal inputs, so -0/+0 depends on
+// fold vs scan order; ARM64 vminq_f32/vmaxq_f32 order -0 < +0 and are order-independent.
+#ifndef GS_KICK_FUSED_BOUNDS
+#if defined(ARCH_ARM64)
+#define GS_KICK_FUSED_BOUNDS 1
+#else
+#define GS_KICK_FUSED_BOUNDS 0
+#endif
+#endif
+
+// Diagnostic self-test: 1 corrupts xy[0]; 2 corrupts one live fold field once. Ships 0.
 #ifndef GS_KICK_VERIFY_MUTATE
 #define GS_KICK_VERIFY_MUTATE 0
+#endif
+
+// Arm non-sprite GIF handlers without auto flush under SpritesOnly. Ships 1.
+#ifndef GS_AUTO_FLUSH_BYPASS_NON_SPRITE
+#define GS_AUTO_FLUSH_BYPASS_NON_SPRITE 1
 #endif
 
 #if GS_PARSE_STATS || GS_KICK_VERIFY
@@ -45,6 +66,9 @@
 #endif
 #if GS_KICK_VERIFY
 #include <vector>
+#endif
+#if GS_KICK_FUSED_BOUNDS
+#include "GS/GSVertexBounds.h"
 #endif
 
 #if GS_GIF_LAYOUT_STATS
@@ -100,6 +124,10 @@ private:
 	template<u32 prim, bool auto_flush> void GIFPackedRegHandlerSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u32 size);
 #if GS_KICK_CHUNKED
 	template<bool auto_flush> void KickTriangleStripChunkedSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u32 size);
+#if GS_KICK_ALL_PRIMITIVES
+	template <u32 prim, bool auto_flush>
+	void KickListSpriteChunkedSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u32 size);
+#endif
 #endif
 #if GS_KICK_VERIFY
 	template <u32 prim, bool auto_flush>
@@ -167,7 +195,12 @@ private:
 	void GIFRegHandlerTRXDIR(const GIFReg* RESTRICT r);
 	void GIFRegHandlerHWREG(const GIFReg* RESTRICT r);
 
+#if GS_AUTO_FLUSH_BYPASS_NON_SPRITE
+	template <bool auto_flush, bool sprites_only>
+	void SetPrimHandlers();
+#else
 	template<bool auto_flush> void SetPrimHandlers();
+#endif
 
 	struct GSTransferBuffer
 	{
@@ -190,6 +223,9 @@ private:
 	} m_tr;
 
 protected:
+#if GS_KICK_FUSED_BOUNDS
+	friend class GSVertexTrace;
+#endif
 	static constexpr int INVALID_ALPHA_MINMAX = 500;
 	static constexpr int MAX_DRAW_BUFFERS = 3;
 
@@ -270,6 +306,15 @@ protected:
 		std::vector<u16> idx;
 		u32 reason = 0;
 		u32 max_vertex_count = 0;
+#if GS_KICK_FUSED_BOUNDS
+		GSVertexBounds::Acc fmm_acc{};
+		u32 fmm_watermark = 0;
+		bool fmm_valid = false;
+		u8 fmm_tme = 0;
+		u8 fmm_fst = 0;
+		u8 fmm_iip = 0;
+		u8 fmm_color = 0;
+#endif
 	};
 
 	struct KickVerify
@@ -291,7 +336,7 @@ protected:
 		u64 grow_runs = 0, mm_grow = 0;
 		u64 kicks_unverified = 0;
 		u64 mismatch_runs = 0;
-		u64 mm_fields = 0, mm_prev_env = 0, mm_vtx = 0, mm_idx = 0, mm_flush_count = 0, mm_flush_reason = 0, mm_packet = 0;
+		u64 mm_fields = 0, mm_prev_env = 0, mm_vtx = 0, mm_idx = 0, mm_flush_count = 0, mm_flush_reason = 0, mm_packet = 0, mm_fmm = 0;
 		u64 details = 0;
 		u64 chunk_calls = 0;
 		u64 chunk_verts = 0;
@@ -302,7 +347,11 @@ protected:
 		u64 chunk_bail_drawbuf = 0;
 		u64 chunk_bail_remainder = 0;
 		u64 chunk_bail_room = 0;
+		u64 fused_used = 0;
+		u64 fused_fallback = 0;
+		u64 fused_mismatch = 0;
 		std::chrono::steady_clock::time_point last{};
+		std::chrono::steady_clock::time_point fmm_last{};
 	};
 
 	KickVerify m_kv;
@@ -331,6 +380,15 @@ protected:
 		u32 xy_tail;
 		GSVector4i xy[4];
 		GSVector4i xyhead;
+#if GS_KICK_FUSED_BOUNDS
+		GSVertexBounds::Acc fmm_acc;
+		u32 fmm_watermark = 0;
+		bool fmm_valid = false;
+		u8 fmm_tme = 0;
+		u8 fmm_fst = 0;
+		u8 fmm_iip = 0;
+		u8 fmm_color = 0;
+#endif
 	};
 
 	GSVertexBuff m_vertex_buffers[MAX_DRAW_BUFFERS];

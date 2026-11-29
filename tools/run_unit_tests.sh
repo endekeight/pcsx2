@@ -155,17 +155,31 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/common/SmallString.cpp" \
   "$DIR/common/StringUtil.cpp" \
   "$DIR/common/Timer.cpp" \
+  "$DIR/common/AlignedMalloc.cpp" \
   "$DIR/common/Darwin/DarwinMisc.cpp" \
   "$DIR/common/Darwin/DarwinThreads.cpp" \
   "$DIR/tests/ctest/TestStubs.cpp" \
   "$DIR/tests/ctest/core/StubHost.cpp" \
   "$DIR/pcsx2/Patch.cpp" \
   "$DIR/pcsx2/GS/GSBlockId.cpp" \
+  "$DIR/pcsx2/GS/GSBlock.cpp" \
+  "$DIR/pcsx2/GS/GSLocalMemory.cpp" \
+  "$DIR/pcsx2/GS/GSLocalMemoryMultiISA.cpp" \
+  "$DIR/pcsx2/GS/GSDrawingContext.cpp" \
+  "$DIR/pcsx2/GS/GSDrawingEnvironment.cpp" \
+  "$DIR/pcsx2/GS/GSUtil.cpp" \
+  "$DIR/pcsx2/GS/GSTables.cpp" \
+  "$DIR/pcsx2/GS/GSVector.cpp" \
+  "$DIR/pcsx2/GS/GSPerfMon.cpp" \
+  "$DIR/tests/ctest/core/GS/GSStateTestStubs.cpp" \
+  "$DIR/tests/ctest/core/GS/gs_host_unity.cpp" \
   "$BUILD_DIR/vtlbUnmappedPhy.o" \
   "$DIR/tests/ctest/core/patch_tests.cpp" \
   "$DIR/tests/ctest/core/vtlb_unmapped_phy_tests.cpp" \
   "$DIR/tests/ctest/core/GS/texture_block_index_tests.cpp" \
   "$DIR/tests/ctest/core/GS/kick_chunked_tests.cpp" \
+  "$DIR/tests/ctest/core/GS/gif_tag_has_ad_tests.cpp" \
+  "$DIR/tests/ctest/core/GS/auto_flush_arming_tests.cpp" \
   "$DIR/tests/ctest/core/GS/sw_texture_buffer_tests.cpp" \
   "$DIR/tests/ctest/core/GS/tc_fast_lookup_tests.cpp" \
   "$DIR/tests/ctest/core/GS/tc_block_id_tests.cpp" \

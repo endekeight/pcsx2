@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "GS/GSState.h"
+#if GS_AUTO_FLUSH_BYPASS_NON_SPRITE
+#include "GS/GSAutoFlushArming.h"
+#endif
 #include "GS/GSDump.h"
 #include "GS/GSGL.h"
 #include "GS/GSPerfMon.h"
@@ -202,6 +205,10 @@ void GSState::Reset(bool hardware_reset)
 	m_vertex->head = 0;
 	m_vertex->tail = 0;
 	m_vertex->next = 0;
+#if GS_KICK_FUSED_BOUNDS
+	m_vertex->fmm_valid = false;
+	m_vertex->fmm_watermark = 0;
+#endif
 	m_index->tail = 0;
 	m_scanmask_used = 0;
 	m_texflush_flag = false;
@@ -217,6 +224,46 @@ void GSState::Reset(bool hardware_reset)
 	m_perfmon_frame.Reset();
 }
 
+#if GS_AUTO_FLUSH_BYPASS_NON_SPRITE
+template <bool auto_flush, bool sprites_only>
+void GSState::SetPrimHandlers()
+{
+	// needs proper testing
+#define SetHandlerXYZ(P, auto_flush) \
+	m_fpGIFPackedRegHandlerXYZ[P][0] = &GSState::GIFPackedRegHandlerXYZF2<P, 0, auto_flush>; \
+	m_fpGIFPackedRegHandlerXYZ[P][1] = &GSState::GIFPackedRegHandlerXYZF2<P, 1, auto_flush>; \
+	m_fpGIFPackedRegHandlerXYZ[P][2] = &GSState::GIFPackedRegHandlerXYZ2<P, 0, auto_flush>; \
+	m_fpGIFPackedRegHandlerXYZ[P][3] = &GSState::GIFPackedRegHandlerXYZ2<P, 1, auto_flush>; \
+	m_fpGIFRegHandlerXYZ[P][0] = &GSState::GIFRegHandlerXYZF2<P, 0, auto_flush>; \
+	m_fpGIFRegHandlerXYZ[P][1] = &GSState::GIFRegHandlerXYZF2<P, 1, auto_flush>; \
+	m_fpGIFRegHandlerXYZ[P][2] = &GSState::GIFRegHandlerXYZ2<P, 0, auto_flush>; \
+	m_fpGIFRegHandlerXYZ[P][3] = &GSState::GIFRegHandlerXYZ2<P, 1, auto_flush>; \
+	m_fpGIFPackedRegHandlerSTQRGBAXYZF2[P] = &GSState::GIFPackedRegHandlerSTQRGBAXYZF2<P, auto_flush>; \
+	m_fpGIFPackedRegHandlerSTQRGBAXYZ2[P] = &GSState::GIFPackedRegHandlerSTQRGBAXYZ2<P, auto_flush>;
+
+	SetHandlerXYZ(GS_POINTLIST, true);
+	SetHandlerXYZ(GS_LINELIST, (GSArmAutoFlushForPrim(GS_LINELIST, auto_flush, sprites_only)));
+	SetHandlerXYZ(GS_LINESTRIP, (GSArmAutoFlushForPrim(GS_LINESTRIP, auto_flush, sprites_only)));
+	SetHandlerXYZ(GS_TRIANGLELIST, (GSArmAutoFlushForPrim(GS_TRIANGLELIST, auto_flush, sprites_only)));
+	SetHandlerXYZ(GS_TRIANGLESTRIP, (GSArmAutoFlushForPrim(GS_TRIANGLESTRIP, auto_flush, sprites_only)));
+	SetHandlerXYZ(GS_TRIANGLEFAN, (GSArmAutoFlushForPrim(GS_TRIANGLEFAN, auto_flush, sprites_only)));
+	SetHandlerXYZ(GS_SPRITE, auto_flush);
+	SetHandlerXYZ(GS_INVALID, (GSArmAutoFlushForPrim(GS_INVALID, auto_flush, sprites_only)));
+
+#undef SetHandlerXYZ
+
+#if GS_GIF_FUSED_LAYOUTS
+	m_fpGIFPackedRegHandlerRGBASTXYZF2[GS_TRIANGLESTRIP] = &GSState::GIFPackedRegHandlerRGBASTXYZF2<GS_TRIANGLESTRIP, GSArmAutoFlushForPrim(GS_TRIANGLESTRIP, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerRGBASTXYZF2[GS_TRIANGLEFAN] = &GSState::GIFPackedRegHandlerRGBASTXYZF2<GS_TRIANGLEFAN, GSArmAutoFlushForPrim(GS_TRIANGLEFAN, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerADSTQRGBAXYZF2[GS_TRIANGLESTRIP] = &GSState::GIFPackedRegHandlerADSTQRGBAXYZF2<GS_TRIANGLESTRIP, GSArmAutoFlushForPrim(GS_TRIANGLESTRIP, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerADSTQRGBAXYZF2[GS_TRIANGLEFAN] = &GSState::GIFPackedRegHandlerADSTQRGBAXYZF2<GS_TRIANGLEFAN, GSArmAutoFlushForPrim(GS_TRIANGLEFAN, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerADSTQRGBAXYZF2[GS_TRIANGLELIST] = &GSState::GIFPackedRegHandlerADSTQRGBAXYZF2<GS_TRIANGLELIST, GSArmAutoFlushForPrim(GS_TRIANGLELIST, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerSTQRGBAXYZ2x4[GS_TRIANGLESTRIP] = &GSState::GIFPackedRegHandlerSTQRGBAXYZ2x4<GS_TRIANGLESTRIP, GSArmAutoFlushForPrim(GS_TRIANGLESTRIP, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerSTQRGBAXYZ2x4[GS_TRIANGLEFAN] = &GSState::GIFPackedRegHandlerSTQRGBAXYZ2x4<GS_TRIANGLEFAN, GSArmAutoFlushForPrim(GS_TRIANGLEFAN, auto_flush, sprites_only)>;
+	m_fpGIFPackedRegHandlerSTQRGBAXYZ2x4[GS_TRIANGLELIST] = &GSState::GIFPackedRegHandlerSTQRGBAXYZ2x4<GS_TRIANGLELIST, GSArmAutoFlushForPrim(GS_TRIANGLELIST, auto_flush, sprites_only)>;
+#endif
+}
+#else
 template<bool auto_flush>
 void GSState::SetPrimHandlers()
 {
@@ -254,6 +301,7 @@ void GSState::SetPrimHandlers()
 	m_fpGIFPackedRegHandlerSTQRGBAXYZ2x4[GS_TRIANGLELIST] = &GSState::GIFPackedRegHandlerSTQRGBAXYZ2x4<GS_TRIANGLELIST, auto_flush>;
 #endif
 }
+#endif
 
 static constexpr u32 NumIndicesForPrim(u32 prim)
 {
@@ -335,10 +383,23 @@ void GSState::ResetDrawBufferIdx()
 					memcpy(m_vertex_buffers[entry_ptr].xy, m_vertex_buffers[i].xy, sizeof(m_vertex_buffers[i].xy));
 					m_vertex_buffers[entry_ptr].xyhead = m_vertex_buffers[i].xyhead;
 					m_vertex_buffers[entry_ptr].xy_tail = m_vertex_buffers[i].xy_tail;
+#if GS_KICK_FUSED_BOUNDS
+					m_vertex_buffers[entry_ptr].fmm_acc = m_vertex_buffers[i].fmm_acc;
+					m_vertex_buffers[entry_ptr].fmm_watermark = m_vertex_buffers[i].fmm_watermark;
+					m_vertex_buffers[entry_ptr].fmm_valid = m_vertex_buffers[i].fmm_valid;
+					m_vertex_buffers[entry_ptr].fmm_tme = m_vertex_buffers[i].fmm_tme;
+					m_vertex_buffers[entry_ptr].fmm_fst = m_vertex_buffers[i].fmm_fst;
+					m_vertex_buffers[entry_ptr].fmm_iip = m_vertex_buffers[i].fmm_iip;
+					m_vertex_buffers[entry_ptr].fmm_color = m_vertex_buffers[i].fmm_color;
+#endif
 				}
 				else
 				{
 					m_vertex_buffers[entry_ptr].xy_tail = 0;
+#if GS_KICK_FUSED_BOUNDS
+					m_vertex_buffers[entry_ptr].fmm_valid = false;
+					m_vertex_buffers[entry_ptr].fmm_watermark = 0;
+#endif
 				}
 
 				memcpy(&m_env_buffers[entry_ptr], &m_env_buffers[i], sizeof(m_env_buffers[i]));
@@ -356,6 +417,10 @@ void GSState::ResetDrawBufferIdx()
 				memset(&m_env_buffers[i], 0, sizeof(GSDrawBufferEnv));
 				m_vertex_buffers[i].head = m_vertex_buffers[i].tail = m_vertex_buffers[i].next = 0;
 				m_vertex_buffers[i].xy_tail = 0;
+#if GS_KICK_FUSED_BOUNDS
+				m_vertex_buffers[i].fmm_valid = false;
+				m_vertex_buffers[i].fmm_watermark = 0;
+#endif
 			}
 		}
 	}
@@ -518,6 +583,11 @@ void GSState::PushBuffer()
 		}
 		else
 			vtx_buff.xy_tail = 0;
+
+#if GS_KICK_FUSED_BOUNDS
+		vtx_buff.fmm_valid = false;
+		vtx_buff.fmm_watermark = 0;
+#endif
 
 		m_current_buffer_idx = m_used_buffers_idx;
 		temp_draw_rect = GSVector4i::zero();
@@ -751,10 +821,22 @@ void GSState::ResetHandlers()
 	m_fpGIFPackedRegHandlers[GIF_REG_A_D] = &GSState::GIFPackedRegHandlerA_D;
 	m_fpGIFPackedRegHandlers[GIF_REG_NOP] = &GSState::GIFPackedRegHandlerNOP;
 
+#if GS_AUTO_FLUSH_BYPASS_NON_SPRITE
+	if (IsAutoFlushEnabled())
+	{
+		if (GSConfig.UserHacks_AutoFlush == GSHWAutoFlushLevel::SpritesOnly)
+			SetPrimHandlers<true, true>();
+		else
+			SetPrimHandlers<true, false>();
+	}
+	else
+		SetPrimHandlers<false, false>();
+#else
 	if (IsAutoFlushEnabled())
 		SetPrimHandlers<true>();
 	else
 		SetPrimHandlers<false>();
+#endif
 
 	std::fill(std::begin(m_fpGIFRegHandlers), std::end(m_fpGIFRegHandlers), &GSState::GIFRegHandlerNull);
 
@@ -1533,6 +1615,16 @@ void GSState::GIFPackedRegHandlerSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u3
 			return;
 		}
 	}
+#if GS_KICK_ALL_PRIMITIVES
+	else if constexpr (prim == GS_TRIANGLELIST || prim == GS_SPRITE)
+	{
+		if (size >= 18 && !GSConfig.UserHacks_DrawBuffering)
+		{
+			KickListSpriteChunkedSTQRGBAXYZF2<prim, auto_flush>(r, size);
+			return;
+		}
+	}
+#endif
 #endif
 	const GIFPackedReg* RESTRICT r_end = r + size;
 
@@ -1741,10 +1833,31 @@ void GSState::KickTriangleStripChunkedSTQRGBAXYZF2(const GIFPackedReg* RESTRICT 
 			cur_r, chunk_count, planned, m_v.UV, m_xyof, depth_limit,
 			m_vertex->buff, m_vertex->xy, m_vertex->xy_tail, m_v, m_q);
 
+#if GS_KICK_FUSED_BOUNDS
+		if (planned.pre_copy_count > 0)
+			m_vertex->fmm_watermark = std::min(m_vertex->fmm_watermark, planned.pre_copy_dst);
+#endif
 		m_vertex->head = planned.head;
 		m_vertex->tail = planned.tail;
 		m_vertex->next = planned.next;
 		m_index->tail = planned.itail;
+#if GS_KICK_FUSED_BOUNDS
+		{
+			const bool tme = PRIM->TME != 0;
+			const bool fst = tme && (PRIM->FST != 0);
+			const bool iip = PRIM->IIP != 0;
+			const bool color = !(PRIM->TME && m_context->TEX0.TFX == TFX_DECAL && m_context->TEX0.TCC);
+			if (prev_itail == 0 && planned.itail >= 3)
+			{
+				m_vertex->fmm_tme = static_cast<u8>(tme);
+				m_vertex->fmm_fst = static_cast<u8>(fst);
+				m_vertex->fmm_iip = static_cast<u8>(iip);
+				m_vertex->fmm_color = static_cast<u8>(color);
+			}
+			GSVertexBounds::FoldNewIndices(m_vertex->fmm_acc, m_vertex->fmm_watermark, m_vertex->fmm_valid,
+				m_vertex->buff, m_index->buff, prev_itail, planned.itail, tme, fst, iip);
+		}
+#endif
 
 		if (decided.accepted_count > 0)
 		{
@@ -1809,6 +1922,219 @@ void GSState::KickTriangleStripChunkedSTQRGBAXYZF2(const GIFPackedReg* RESTRICT 
 	}
 #endif
 }
+
+#if GS_KICK_ALL_PRIMITIVES
+// needs proper testing
+template <u32 prim, bool auto_flush>
+void GSState::KickListSpriteChunkedSTQRGBAXYZF2(const GIFPackedReg* RESTRICT r, u32 size)
+{
+	static_assert(prim == GS_TRIANGLELIST || prim == GS_SPRITE);
+	constexpr u32 nverts = (prim == GS_SPRITE) ? 2u : 3u;
+
+	u32 remaining = size / 3;
+	const GIFPackedReg* RESTRICT cur_r = r;
+
+#if GS_KICK_VERIFY
+	const bool count_stats = m_kv.recording;
+	const u32 total_packet_verts = remaining;
+	if (count_stats)
+	{
+		m_kv.chunk_calls++;
+		m_kv.chunk_verts += total_packet_verts;
+	}
+	u32 chunk_converted_verts = 0;
+#endif
+
+	const bool aa1_expand = PRIM->AA1 && IsCoverageAlphaSupported();
+	GSChunkedKick::DepthLimitMode depth_limit = GSChunkedKick::DepthLimitMode::Disabled;
+	if (GSIsHardwareRenderer() && GSLocalMemory::m_psm[m_context->ZBUF.PSM].bpp == 32)
+	{
+		if (GSConfig.UserHacks_Limit24BitDepth == GSLimit24BitDepth::PrioritizeUpper)
+			depth_limit = GSChunkedKick::DepthLimitMode::PrioritizeUpper;
+		else if (GSConfig.UserHacks_Limit24BitDepth == GSLimit24BitDepth::PrioritizeLower)
+			depth_limit = GSChunkedKick::DepthLimitMode::PrioritizeLower;
+	}
+
+	constexpr u32 max_prim_vertices = MaxVerticesForPrim(prim);
+
+	const auto step_one_vertex = [&]() {
+		const GSVector4i st = GSVector4i::loadl(&cur_r[0].U64[0]);
+		GSVector4i q = GSVector4i::loadl(&cur_r[0].U64[1]);
+		const GSVector4i rgba = (GSVector4i::load<false>(&cur_r[1]) & GSVector4i::x000000ff()).ps32().pu16();
+
+		q = q.blend8(GSVector4i::cast(GSVector4(FLT_MIN)), q == GSVector4i::zero());
+
+		m_v.m[0] = st.upl64(rgba.upl32(q));
+
+		GSVector4i xy = GSVector4i::loadl(&cur_r[2].U64[0]);
+		GSVector4i zf = GSVector4i::loadl(&cur_r[2].U64[1]);
+		xy = xy.upl16(xy.srl<4>()).upl32(GSVector4i::load((int)m_v.UV));
+		zf = zf.srl32<4>() & GSVector4i::x00ffffff().upl32(GSVector4i::x000000ff());
+
+		m_v.m[1] = xy.upl32(zf);
+
+		VertexKick<prim, auto_flush>(cur_r[2].XYZF2.Skip());
+
+		cur_r += 3;
+		remaining--;
+	};
+
+	while (remaining > 0)
+	{
+		const u32 prim_capped = GSChunkedKick::TriangleStripChunkCountToVertexLimit(
+			remaining, m_vertex->tail, max_prim_vertices);
+		const u32 buf_room = (m_vertex->tail < m_max_vertex_count) ? (m_max_vertex_count - m_vertex->tail) : 0;
+		const u32 idx_cap = (m_max_vertex_count + 3) * 6;
+		const u32 idx_room_verts = (m_index->tail < idx_cap) ? ((idx_cap - m_index->tail) / nverts) : 0;
+		const u32 chunk_count = std::min<u32>({prim_capped, buf_room, idx_room_verts});
+
+		if (remaining < 6 || chunk_count < 6)
+		{
+#if GS_KICK_VERIFY
+			if (count_stats)
+			{
+				m_kv.chunk_bail_verts++;
+				chunk_converted_verts++;
+				if (remaining < 6)
+					m_kv.chunk_bail_remainder++;
+				else
+					m_kv.chunk_bail_room++;
+			}
+#endif
+			step_one_vertex();
+			continue;
+		}
+
+		if constexpr (auto_flush)
+		{
+			const GSHWAutoFlushLevel af_level = GSIsHardwareRenderer() ? GSConfig.UserHacks_AutoFlush : GSHWAutoFlushLevel::Enabled;
+			if (!GSChunkedKick::CanChunkUnderAutoFlushForPrim<prim>(*PRIM, *m_context, af_level))
+			{
+#if GS_KICK_VERIFY
+				if (count_stats)
+				{
+					m_kv.chunk_bail_verts += chunk_count;
+					m_kv.chunk_bail_autoflush += chunk_count;
+					chunk_converted_verts += chunk_count;
+				}
+#endif
+				for (u32 step = 0; step < chunk_count; ++step)
+					step_one_vertex();
+				continue;
+			}
+		}
+
+#if GS_PARSE_STATS
+		m_parse_stats.kicks += chunk_count;
+		if constexpr (auto_flush)
+			m_parse_stats.af_kicks += chunk_count;
+#endif
+
+		const u32 pending = (m_vertex->tail >= m_vertex->head) ? (m_vertex->tail - m_vertex->head) : 0;
+		const u32 carried_count = std::min<u32>(pending, nverts - 1);
+		GSVector4i carried_xy[2];
+		if (carried_count == 1)
+		{
+			carried_xy[0] = m_vertex->xy[(m_vertex->xy_tail - 1) & 3];
+		}
+		else if (carried_count == 2)
+		{
+			carried_xy[0] = m_vertex->xy[(m_vertex->xy_tail - 2) & 3];
+			carried_xy[1] = m_vertex->xy[(m_vertex->xy_tail - 1) & 3];
+		}
+
+		const GSChunkedKick::DecidedChunk decided = GSChunkedKick::DecidePacked<prim>(
+			cur_r, chunk_count, carried_xy, carried_count, m_xyof,
+			m_context->scissor.cull, m_scissor_invalid, m_nativeres, aa1_expand);
+
+		const u32 prev_itail = m_index->tail;
+		if (decided.accepted_count > 0 && prev_itail == 0)
+		{
+			const int ctx = m_env.PRIM.CTXT;
+			std::memcpy(&m_prev_env, &m_env, 88);
+			std::memcpy(&m_prev_env.CTXT[ctx], &m_env.CTXT[ctx], 96);
+			std::memcpy(&m_prev_env.CTXT[ctx].offset, &m_env.CTXT[ctx].offset, sizeof(m_env.CTXT[ctx].offset));
+			std::memcpy(&m_prev_env.CTXT[ctx].scissor, &m_env.CTXT[ctx].scissor, sizeof(m_env.CTXT[ctx].scissor));
+			m_dirty_gs_regs = 0;
+			m_backed_up_ctx = m_env.PRIM.CTXT;
+		}
+
+		const GSChunkedKick::PlannedChunk planned = GSChunkedKick::Plan<prim>(
+			decided.accept, chunk_count,
+			m_vertex->head, m_vertex->tail, m_vertex->next, m_index->tail,
+			m_index->buff);
+
+#if GS_KICK_VERIFY
+		if (count_stats)
+		{
+			for (u32 j = 0; j < planned.job_count; ++j)
+				chunk_converted_verts += (planned.jobs[j].to - planned.jobs[j].from);
+		}
+#endif
+
+		GSChunkedKick::ConvertTriangleStripChunk(
+			cur_r, chunk_count, planned, m_v.UV, m_xyof, depth_limit,
+			m_vertex->buff, m_vertex->xy, m_vertex->xy_tail, m_v, m_q);
+
+		if constexpr (prim == GS_SPRITE)
+		{
+			if (!PRIM->FST)
+				GSChunkedKick::ApplySpriteProvokingQ(m_vertex->buff, m_index->buff, prev_itail, planned.itail);
+		}
+
+		m_vertex->head = planned.head;
+		m_vertex->tail = planned.tail;
+		m_vertex->next = planned.next;
+		m_index->tail = planned.itail;
+#if GS_KICK_FUSED_BOUNDS
+		if constexpr (prim == GS_TRIANGLELIST)
+		{
+			const bool tme = PRIM->TME != 0;
+			const bool fst = tme && (PRIM->FST != 0);
+			const bool iip = PRIM->IIP != 0;
+			const bool color = !(PRIM->TME && m_context->TEX0.TFX == TFX_DECAL && m_context->TEX0.TCC);
+			if (prev_itail == 0 && planned.itail >= 3)
+			{
+				m_vertex->fmm_tme = static_cast<u8>(tme);
+				m_vertex->fmm_fst = static_cast<u8>(fst);
+				m_vertex->fmm_iip = static_cast<u8>(iip);
+				m_vertex->fmm_color = static_cast<u8>(color);
+			}
+			GSVertexBounds::FoldNewIndices(m_vertex->fmm_acc, m_vertex->fmm_watermark, m_vertex->fmm_valid,
+				m_vertex->buff, m_index->buff, prev_itail, planned.itail, tme, fst, iip);
+		}
+#endif
+
+		if (decided.accepted_count > 0)
+		{
+			if (prev_itail != 0)
+				temp_draw_rect = temp_draw_rect.runion(decided.draw_rect);
+			else
+				temp_draw_rect = decided.draw_rect;
+			temp_draw_rect = temp_draw_rect.rintersect(m_context->scissor.in);
+		}
+
+		cur_r += 3 * chunk_count;
+		remaining -= chunk_count;
+
+		if (GSChunkedKick::TriangleStripNeedsVertexCountFlush(
+				m_vertex->tail, max_prim_vertices, decided.IsAccepted(chunk_count - 1)))
+		{
+			Flush(VERTEXCOUNT);
+		}
+	}
+
+	m_q = r[size - 3].STQ.Q;
+
+#if GS_KICK_VERIFY
+	if (count_stats)
+	{
+		if (total_packet_verts >= chunk_converted_verts)
+			m_kv.chunk_unconverted += (total_packet_verts - chunk_converted_verts);
+	}
+#endif
+}
+#endif
 #endif
 
 #if GS_KICK_VERIFY
@@ -1869,6 +2195,16 @@ void GSState::KickVerifyCapture(KickVerifySnap& s, u32 vtx_begin, u32 vtx_end, u
 	s.idx.resize(icount);
 	if (icount > 0)
 		std::memcpy(s.idx.data(), m_index->buff + idx_begin, icount * sizeof(u16));
+
+#if GS_KICK_FUSED_BOUNDS
+	s.fmm_acc = m_vertex->fmm_acc;
+	s.fmm_watermark = m_vertex->fmm_watermark;
+	s.fmm_valid = m_vertex->fmm_valid;
+	s.fmm_tme = m_vertex->fmm_tme;
+	s.fmm_fst = m_vertex->fmm_fst;
+	s.fmm_iip = m_vertex->fmm_iip;
+	s.fmm_color = m_vertex->fmm_color;
+#endif
 }
 
 void GSState::KickVerifyRestore(const KickVerifySnap& s)
@@ -1895,6 +2231,16 @@ void GSState::KickVerifyRestore(const KickVerifySnap& s)
 
 	if (!s.idx.empty())
 		std::memcpy(m_index->buff + s.idx_begin, s.idx.data(), s.idx.size() * sizeof(u16));
+
+#if GS_KICK_FUSED_BOUNDS
+	m_vertex->fmm_acc = s.fmm_acc;
+	m_vertex->fmm_watermark = s.fmm_watermark;
+	m_vertex->fmm_valid = s.fmm_valid;
+	m_vertex->fmm_tme = s.fmm_tme;
+	m_vertex->fmm_fst = s.fmm_fst;
+	m_vertex->fmm_iip = s.fmm_iip;
+	m_vertex->fmm_color = s.fmm_color;
+#endif
 }
 
 bool GSState::KickVerifyCompare(const KickVerifySnap& live, const KickVerifySnap& ref, const char* point, u32 k)
@@ -1930,6 +2276,21 @@ bool GSState::KickVerifyCompare(const KickVerifySnap& live, const KickVerifySnap
 		Console.WriteLn("GSKVDIFF: point=%s k=%u mismatch in m_prev_env", point, k);
 		std::abort();
 	}
+
+#if GS_KICK_FUSED_BOUNDS
+	// needs proper testing
+	if (std::memcmp(&live.fmm_acc, &ref.fmm_acc, sizeof(live.fmm_acc)) != 0 ||
+		live.fmm_watermark != ref.fmm_watermark ||
+		live.fmm_valid != ref.fmm_valid ||
+		live.fmm_tme != ref.fmm_tme ||
+		live.fmm_fst != ref.fmm_fst ||
+		live.fmm_iip != ref.fmm_iip ||
+		live.fmm_color != ref.fmm_color)
+	{
+		m_kv.mm_fmm++;
+		m_kv.mismatch_runs++;
+	}
+#endif
 
 	const u32 num_indices = live.f.idx_tail;
 	for (u32 i = 0; i < num_indices; ++i)
@@ -2017,7 +2378,7 @@ void GSState::KickVerifyLiveLoop(const GIFPackedReg* RESTRICT r, u32 size)
 		if (size >= 18 && !GSConfig.UserHacks_DrawBuffering)
 		{
 			KickTriangleStripChunkedSTQRGBAXYZF2<auto_flush>(r, size);
-#if GS_KICK_VERIFY_MUTATE
+#if GS_KICK_VERIFY_MUTATE == 1
 			if (m_kv.recording)
 				m_vertex->xy[0] = m_vertex->xy[0].add32(GSVector4i(1, 0, 0, 0));
 #endif
@@ -2035,6 +2396,31 @@ void GSState::KickVerifyLiveLoop(const GIFPackedReg* RESTRICT r, u32 size)
 		}
 #endif
 	}
+#if GS_KICK_ALL_PRIMITIVES
+	else if constexpr (prim == GS_TRIANGLELIST || prim == GS_SPRITE)
+	{
+		if (size >= 18 && !GSConfig.UserHacks_DrawBuffering)
+		{
+			KickListSpriteChunkedSTQRGBAXYZF2<prim, auto_flush>(r, size);
+#if GS_KICK_VERIFY_MUTATE == 1
+			if (m_kv.recording)
+				m_vertex->xy[0] = m_vertex->xy[0].add32(GSVector4i(1, 0, 0, 0));
+#endif
+			return;
+		}
+#if GS_KICK_VERIFY
+		if (m_kv.recording)
+		{
+			const u32 n = size / 3;
+			m_kv.chunk_bail_verts += n;
+			if (size < 18)
+				m_kv.chunk_bail_small += n;
+			else if (GSConfig.UserHacks_DrawBuffering)
+				m_kv.chunk_bail_drawbuf += n;
+		}
+#endif
+	}
+#endif
 #endif
 	const GIFPackedReg* RESTRICT r_end = r + size;
 
@@ -2062,7 +2448,7 @@ void GSState::KickVerifyLiveLoop(const GIFPackedReg* RESTRICT r, u32 size)
 
 	m_q = r[-3].STQ.Q;
 
-#if GS_KICK_VERIFY_MUTATE
+#if GS_KICK_VERIFY_MUTATE == 1
 	if (m_kv.recording)
 		m_vertex->xy[0] = m_vertex->xy[0].add32(GSVector4i(1, 0, 0, 0));
 #endif
@@ -2138,6 +2524,18 @@ void GSState::KickVerifyRun(const GIFPackedReg* RESTRICT r, u32 size)
 		m_kv.kicks_unverified += n;
 		return;
 	}
+
+#if GS_KICK_VERIFY_MUTATE == 2 && GS_KICK_FUSED_BOUNDS
+	{
+		static bool fmm_mutated_once = false;
+		if (!fmm_mutated_once)
+		{
+			// needs proper testing
+			m_vertex->fmm_watermark += 1u;
+			fmm_mutated_once = true;
+		}
+	}
+#endif
 
 	const bool flushed = (m_kv.pre_used != 0);
 	if (!flushed)
@@ -2466,6 +2864,9 @@ __forceinline void GSState::ApplyPRIM(u32 prim)
 		m_vertex->next = 0;
 
 	m_vertex->head = m_vertex->tail = m_vertex->next; // remove unused vertices from the end of the vertex buffer
+#if GS_KICK_FUSED_BOUNDS
+	m_vertex->fmm_watermark = std::min(m_vertex->fmm_watermark, m_vertex->next);
+#endif
 }
 
 void GSState::GIFRegHandlerPRIM(const GIFReg* RESTRICT r)
@@ -3281,6 +3682,10 @@ void GSState::FlushDraw(GSFlushReason reason)
 			m_vertex->tail = 0;
 			m_vertex->next = 0;
 			m_vertex->xy_tail = 0;
+#if GS_KICK_FUSED_BOUNDS
+			m_vertex->fmm_valid = false;
+			m_vertex->fmm_watermark = 0;
+#endif
 			m_backed_up_ctx = -1;
 			m_dirty_gs_regs = 0;
 			temp_draw_rect = GSVector4i::zero();
@@ -3516,6 +3921,23 @@ void GSState::FlushPrim()
 		// Update scissor, it may have been modified by a previous draw
 		m_env.CTXT[PRIM->CTXT].UpdateScissor();
 		m_vt.Update(vtx_buff.buff, idx_buff.buff, vtx_buff.tail, idx_buff.tail, GSUtil::GetPrimClass(PRIM->PRIM));
+#if GS_KICK_VERIFY && GS_KICK_FUSED_BOUNDS
+		{
+			const auto now = std::chrono::steady_clock::now();
+			if (m_kv.fmm_last == std::chrono::steady_clock::time_point{})
+			{
+				m_kv.fmm_last = now;
+			}
+			else if (now - m_kv.fmm_last >= std::chrono::seconds(1))
+			{
+				Console.WriteLn("GSKV: fused_used=%llu fused_fallback=%llu fused_mismatch=%llu",
+					static_cast<unsigned long long>(m_kv.fused_used),
+					static_cast<unsigned long long>(m_kv.fused_fallback),
+					static_cast<unsigned long long>(m_kv.fused_mismatch));
+				m_kv.fmm_last = now;
+			}
+		}
+#endif
 
 		// Texel coordinate rounding
 		// Helps Manhunt (lights shining through objects).
@@ -3627,6 +4049,10 @@ void GSState::FlushPrim()
 			vtx_buff.tail = 0;
 			vtx_buff.next = 0;
 		}
+#if GS_KICK_FUSED_BOUNDS
+		vtx_buff.fmm_valid = false;
+		vtx_buff.fmm_watermark = 0;
+#endif
 	}
 }
 GSVector4i GSState::GetTEX0Rect(const GSDrawingContext& prev_ctx)
@@ -7833,6 +8259,9 @@ __forceinline void GSState::VertexKick(u32 skip)
 	if constexpr (prim == GS_INVALID)
 	{
 		vtx_buff.tail = vtx_buff.head;
+#if GS_KICK_FUSED_BOUNDS
+		vtx_buff.fmm_watermark = std::min(vtx_buff.fmm_watermark, vtx_buff.head);
+#endif
 		return;
 	}
 
@@ -8045,6 +8474,9 @@ __forceinline void GSState::VertexKick(u32 skip)
 				vtx_buff.buff[next + 2] = vtx_buff.buff[head + 2];
 				head = next;
 				vtx_buff.tail = next + 3;
+#if GS_KICK_FUSED_BOUNDS
+				vtx_buff.fmm_watermark = std::min(vtx_buff.fmm_watermark, next);
+#endif
 			}
 			buff[0] = static_cast<u16>(head + 0);
 			buff[1] = static_cast<u16>(head + 1);
@@ -8076,6 +8508,31 @@ __forceinline void GSState::VertexKick(u32 skip)
 		default:
 			ASSUME(0);
 	}
+
+#if GS_KICK_FUSED_BOUNDS
+	if constexpr (prim == GS_TRIANGLEFAN)
+	{
+		vtx_buff.fmm_valid = false;
+	}
+	else if constexpr (primclass == GS_TRIANGLE_CLASS)
+	{
+		// needs proper testing
+		const bool tme = PRIM->TME != 0;
+		const bool fst = tme && (PRIM->FST != 0);
+		const bool iip = PRIM->IIP != 0;
+		const bool color = !(PRIM->TME && m_context->TEX0.TFX == TFX_DECAL && m_context->TEX0.TCC);
+		const u32 idx_begin = idx_buff.tail - n;
+		if (idx_begin == 0)
+		{
+			vtx_buff.fmm_tme = static_cast<u8>(tme);
+			vtx_buff.fmm_fst = static_cast<u8>(fst);
+			vtx_buff.fmm_iip = static_cast<u8>(iip);
+			vtx_buff.fmm_color = static_cast<u8>(color);
+		}
+		GSVertexBounds::FoldNewIndices(vtx_buff.fmm_acc, vtx_buff.fmm_watermark, vtx_buff.fmm_valid,
+			vtx_buff.buff, idx_buff.buff, idx_begin, idx_buff.tail, tme, fst, iip);
+	}
+#endif
 
 	// Update rectangle for the current draw. Needs exclusive endpoints.
 	const GSVector4i draw_rect = bbox.sra32<4>() + GSVector4i(0, 0, 1, 1);
