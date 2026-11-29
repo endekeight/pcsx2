@@ -9,6 +9,7 @@ add_pcsx2_test(core_test
 	GS/kick_chunked_tests.cpp
 	GS/gif_tag_has_ad_tests.cpp
 	GS/auto_flush_arming_tests.cpp
+	GS/kick_autoflush_integration_tests.cpp
 	GS/vertex_bounds_tests.cpp
 	MockMemoryInterface.h
 	StubHost.cpp
