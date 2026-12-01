@@ -35,6 +35,10 @@
 #if GS_TC_BLOCK_ID_VERIFY
 #include <cstdlib>
 #endif
+#if GS_TC_SOURCE_ORIGIN_STATS
+#include <algorithm>
+#include <vector>
+#endif
 
 #ifdef __APPLE__
 #include <stdlib.h>
@@ -2563,6 +2567,93 @@ void GSTextureCache::PrintHashStatsIfDue()
 		static_cast<unsigned long long>(m_hash_stats.lp_same),
 		static_cast<unsigned long long>(m_hash_stats.create_source));
 	m_hash_stats.last = now;
+}
+#endif
+
+#if GS_TC_SOURCE_ORIGIN_STATS
+void GSTextureCache::NoteSourceOriginPresent()
+{
+	m_source_origin_presents++;
+	if (m_source_origin_presents < 120)
+		return;
+
+	char buf[512];
+	GSTCSourceOriginFormatWindow(
+		buf,
+		sizeof(buf),
+		m_source_origin_presents,
+		static_cast<u32>(m_source_origin.size()),
+		m_source_origin_created_ge1m,
+		m_source_origin_created_temp_ge1m,
+		m_source_origin_untracked_blocks,
+		m_source_origin_untracked_ge1m_blocks,
+		static_cast<u32>(GSConfig.TexturePreloading));
+	Console.WriteLn("%s", buf);
+
+	std::vector<const GSTCSourceOriginRecord*> ordered;
+	ordered.reserve(m_source_origin.size());
+	for (const auto& kv : m_source_origin)
+		ordered.push_back(&kv.second);
+	std::sort(ordered.begin(), ordered.end(), [](const GSTCSourceOriginRecord* a, const GSTCSourceOriginRecord* b) {
+		return a->seq < b->seq;
+	});
+
+	for (const GSTCSourceOriginRecord* rec : ordered)
+	{
+		GSTCSourceOriginFormat(buf, sizeof(buf), *rec);
+		Console.WriteLn("%s", buf);
+	}
+
+	m_source_origin_presents = 0;
+	m_source_origin_created_ge1m = 0;
+	m_source_origin_created_temp_ge1m = 0;
+	m_source_origin_untracked_blocks = 0;
+	m_source_origin_untracked_ge1m_blocks = 0;
+
+	for (auto it = m_source_origin.begin(); it != m_source_origin.end();)
+	{
+		if (it->second.removed != 0)
+		{
+			it = m_source_origin.erase(it);
+		}
+		else
+		{
+			it->second.inval_pages = 0;
+			it->second.upload_blocks = 0;
+			it->second.updates = 0;
+			++it;
+		}
+	}
+}
+
+void GSTextureCache::NoteSourceOriginUpload(const Source* s, u32 blocks, u64 tex_bytes)
+{
+	auto it = m_source_origin.find(s);
+	if (it != m_source_origin.end())
+	{
+		it->second.upload_blocks += blocks;
+		it->second.updates++;
+	}
+	else
+	{
+		m_source_origin_untracked_blocks += blocks;
+		if (GSTCSourceOriginTracked(tex_bytes))
+			m_source_origin_untracked_ge1m_blocks += blocks;
+	}
+}
+
+void GSTextureCache::NoteSourceOriginRemoved(const Source* s)
+{
+	auto it = m_source_origin.find(s);
+	if (it != m_source_origin.end())
+		it->second.removed = 1;
+}
+
+void GSTextureCache::NoteSourceOriginInvalidate(const Source* s)
+{
+	auto it = m_source_origin.find(s);
+	if (it != m_source_origin.end())
+		it->second.inval_pages++;
 }
 #endif
 
@@ -5638,6 +5729,9 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 							{
 								valid[page] = 0;
 							}
+#if GS_TC_SOURCE_ORIGIN_STATS
+							NoteSourceOriginInvalidate(s);
+#endif
 						}
 
 						s->m_complete_layers = 0;
@@ -6939,6 +7033,12 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 #if GS_TC_HASH_STATS
 	m_hash_stats.create_source++;
 #endif
+#if GS_TC_SOURCE_ORIGIN_STATS
+	m_source_origin_hc = GSTCHashReason::NotCalled;
+	m_source_origin_cache_rule = GSTCCacheRule::None;
+	GSTCSourceBranch source_branch = GSTCSourceBranch::Plain;
+	bool source_paltex = false;
+#endif
 	const GSLocalMemory::psm_t& psm = GSLocalMemory::m_psm[TEX0.PSM];
 	Source* src = new Source(TEX0, TEXA);
 
@@ -6969,6 +7069,9 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 
 	if (dst && (x_offset != 0 || y_offset != 0) && (TEX0.PSM != PSMT8 || channel_shuffle))
 	{
+#if GS_TC_SOURCE_ORIGIN_STATS
+		source_branch = GSTCSourceBranch::RtOffset;
+#endif
 		const float scale = dst->m_scale;
 		const int x = static_cast<int>(scale * x_offset);
 		const int y = static_cast<int>(scale * y_offset);
@@ -7096,6 +7199,9 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 	}
 	else if (dst)
 	{
+#if GS_TC_SOURCE_ORIGIN_STATS
+		source_branch = GSTCSourceBranch::Rt;
+#endif
 		// TODO: clean up this mess
 
 		ShaderConvertSelector shader = GetConvertShader(dst->m_texture->GetFormat(), GSTexture::Format::Color);
@@ -7523,6 +7629,9 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 			else if (psm.pal > 0)
 				AttachPaletteToSource(src, psm.pal, false, true);
 		}
+#if GS_TC_SOURCE_ORIGIN_STATS
+		source_paltex = paltex;
+#endif
 
 #ifdef PCSX2_DEVBUILD
 		if (GSConfig.UseDebugDevice)
@@ -7552,6 +7661,49 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 		src->SetPages();
 		m_src.Add(src, TEX0);
 	}
+
+#if GS_TC_SOURCE_ORIGIN_STATS
+	if (GSTCSourceOriginTracked(src->m_texture->GetMemUsage()))
+	{
+		if (src == m_temporary_source)
+		{
+			m_source_origin_created_temp_ge1m++;
+		}
+		else
+		{
+			m_source_origin_created_ge1m++;
+			GSTCSourceOriginRecord rec{};
+			rec.seq = ++m_source_origin_seq;
+			rec.gl = static_cast<u32>(reinterpret_cast<uintptr_t>(src->m_texture->GetNativeHandle()));
+			rec.tbp = TEX0.TBP0;
+			rec.tbw = TEX0.TBW;
+			rec.psm = TEX0.PSM;
+			rec.tw = TEX0.TW;
+			rec.th = TEX0.TH;
+			rec.wms = CLAMP.WMS;
+			rec.wmt = CLAMP.WMT;
+			if (region.HasEither())
+			{
+				rec.region_minx = region.HasX() ? region.GetMinX() : 0;
+				rec.region_maxx = region.HasX() ? region.GetMaxX() : 0;
+				rec.region_miny = region.HasY() ? region.GetMinY() : 0;
+				rec.region_maxy = region.HasY() ? region.GetMaxY() : 0;
+			}
+			rec.width = src->m_texture->GetWidth();
+			rec.height = src->m_texture->GetHeight();
+			rec.bytes = src->m_texture->GetMemUsage();
+			rec.fmt = static_cast<u32>(src->m_texture->GetFormat());
+			rec.paltex = source_paltex ? 1u : 0u;
+			rec.pal = psm.pal;
+			rec.branch = source_branch;
+			rec.hc = m_source_origin_hc;
+			rec.cache_rule = m_source_origin_cache_rule;
+			rec.preload = static_cast<u32>(GSConfig.TexturePreloading);
+			rec.force_temp = force_temp ? 1u : 0u;
+			m_source_origin[src] = rec;
+		}
+	}
+#endif
 
 	return src;
 }
@@ -7868,6 +8020,9 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 	                  (clut ? GSConfig.DumpPaletteTextures : GSConfig.DumpDirectTextures);
 	const bool replace = GSConfig.LoadTextureReplacements && GSTextureReplacements::HasAnyReplacementTextures();
 	bool can_cache = (TEX0.PSM >= PSMT8H && TEX0.PSM <= PSMT4HH) ? CanPreloadTextureSize(TEX0.TW, TEX0.TH) : CanCacheTextureSize(TEX0.TW, TEX0.TH);
+#if GS_TC_SOURCE_ORIGIN_STATS
+	m_source_origin_cache_rule = (TEX0.PSM >= PSMT8H && TEX0.PSM <= PSMT4HH) ? GSTCCacheRule::Preload : GSTCCacheRule::Cache;
+#endif
 #if GS_TC_HASH_STATS
 	if (dump)
 		m_hash_stats.lhc_dump++;
@@ -7877,7 +8032,12 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 		m_hash_stats.lhc_early++;
 #endif
 	if (!dump && !replace && !can_cache)
+	{
+#if GS_TC_SOURCE_ORIGIN_STATS
+		m_source_origin_hc = GSTCHashReason::EarlyNoCache;
+#endif
 		return nullptr;
+	}
 
 #if GS_TC_BLOCK_ID
 	const bool in_run = !dump && !replace;
@@ -7969,6 +8129,9 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 #if GS_TC_BLOCK_ID_VERIFY
 		bid_check_hit(entry);
 #endif
+#if GS_TC_SOURCE_ORIGIN_STATS
+		m_source_origin_hc = GSTCHashReason::Hit;
+#endif
 		return entry;
 	}
 
@@ -7990,6 +8153,9 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 			m_hash_cache_replacement_memory_usage += entry.texture->GetMemUsage();
 #if GS_TC_HASH_STATS
 			m_hash_stats.hc_miss++;
+#endif
+#if GS_TC_SOURCE_ORIGIN_STATS
+			m_source_origin_hc = GSTCHashReason::Replacement;
 #endif
 			return &m_hash_cache.emplace(key, entry).first->second;
 		}
@@ -8031,7 +8197,12 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 		m_hash_stats.hc_null++;
 #endif
 	if (!can_cache)
+	{
+#if GS_TC_SOURCE_ORIGIN_STATS
+		m_source_origin_hc = GSTCHashReason::LateNoCache;
+#endif
 		return nullptr;
+	}
 
 	// expand/upload texture
 	const int tw = region.HasX() ? region.GetWidth() : (1 << TEX0.TW);
@@ -8043,6 +8214,9 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 		// out of video memory if we hit here
 #if GS_TC_HASH_STATS
 		m_hash_stats.hc_null++;
+#endif
+#if GS_TC_SOURCE_ORIGIN_STATS
+		m_source_origin_hc = GSTCHashReason::OutOfMemory;
 #endif
 		return nullptr;
 	}
@@ -8090,8 +8264,14 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
 		bid_check_insert(key);
 		HashCacheEntry* added = &m_hash_cache.emplace(key, entry).first->second;
 		added->verify_xxh3 = s_block_id_last_xxh3;
+#if GS_TC_SOURCE_ORIGIN_STATS
+		m_source_origin_hc = GSTCHashReason::Inserted;
+#endif
 		return added;
 	}
+#endif
+#if GS_TC_SOURCE_ORIGIN_STATS
+	m_source_origin_hc = GSTCHashReason::Inserted;
 #endif
 	return &m_hash_cache.emplace(key, entry).first->second;
 }
@@ -8621,6 +8801,10 @@ void GSTextureCache::Source::Update(const GSVector4i& rect, int level)
 	{
 		g_perfmon.Put(GSPerfMon::Unswizzle, bs.x * bs.y * blocks << (m_palette ? 2 : 0));
 		Flush(m_write.count, level, off);
+#if GS_TC_SOURCE_ORIGIN_STATS
+		if (g_texture_cache)
+			g_texture_cache->NoteSourceOriginUpload(this, blocks, m_texture ? m_texture->GetMemUsage() : 0);
+#endif
 	}
 }
 
@@ -9377,6 +9561,10 @@ void GSTextureCache::SourceMap::RemoveAll()
 				s->m_from_hash_cache->age = 0;
 		}
 
+#if GS_TC_SOURCE_ORIGIN_STATS
+		if (g_texture_cache)
+			g_texture_cache->NoteSourceOriginRemoved(s);
+#endif
 		delete s;
 	}
 
@@ -9412,6 +9600,11 @@ void GSTextureCache::SourceMap::RemoveAt(Source* s)
 		if ((--s->m_from_hash_cache->refcount) == 0)
 			s->m_from_hash_cache->age = 0;
 	}
+
+#if GS_TC_SOURCE_ORIGIN_STATS
+	if (g_texture_cache)
+		g_texture_cache->NoteSourceOriginRemoved(s);
+#endif
 
 	delete s;
 }

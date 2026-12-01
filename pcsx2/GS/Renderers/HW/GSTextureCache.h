@@ -27,6 +27,11 @@ class GSHwHack;
 #define GS_TC_HASH_STATS 0
 #endif
 
+// C153. Per-source origin of texture-cache sources of 1 MiB or more for the GSTCSRCORIGIN lines. Ships 0.
+#ifndef GS_TC_SOURCE_ORIGIN_STATS
+#define GS_TC_SOURCE_ORIGIN_STATS 0
+#endif
+
 // Skip the draw-target walk when the list head is already the answer.
 // Also skip InvalidateVideoMem source walks when no source occupies the written pages.
 // Also reuse the last end-block of a target's valid rectangle when the inputs are unchanged.
@@ -65,6 +70,10 @@ class GSHwHack;
 #endif
 #if GS_TC_BLOCK_ID_VERIFY
 #include <chrono>
+#include <unordered_map>
+#endif
+#if GS_TC_SOURCE_ORIGIN_STATS
+#include "GS/GSTextureCacheSourceOrigin.h"
 #include <unordered_map>
 #endif
 
@@ -784,6 +793,23 @@ public:
 	HashStats m_hash_stats{};
 
 	void PrintHashStatsIfDue();
+#endif
+
+#if GS_TC_SOURCE_ORIGIN_STATS
+	std::unordered_map<const Source*, GSTCSourceOriginRecord> m_source_origin;
+	GSTCHashReason m_source_origin_hc = GSTCHashReason::NotCalled;
+	GSTCCacheRule m_source_origin_cache_rule = GSTCCacheRule::None;
+	u64 m_source_origin_created_ge1m = 0;
+	u64 m_source_origin_created_temp_ge1m = 0;
+	u64 m_source_origin_untracked_blocks = 0;
+	u64 m_source_origin_untracked_ge1m_blocks = 0;
+	u32 m_source_origin_presents = 0;
+	u32 m_source_origin_seq = 0;
+
+	void NoteSourceOriginPresent();
+	void NoteSourceOriginUpload(const Source* s, u32 blocks, u64 tex_bytes);
+	void NoteSourceOriginRemoved(const Source* s);
+	void NoteSourceOriginInvalidate(const Source* s);
 #endif
 
 #if GS_TC_FAST_LOOKUP_VERIFY

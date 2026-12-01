@@ -153,6 +153,10 @@ void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 		s_draw_kind = DrawKindStats{};
 	}
 #endif
+#if GS_TC_SOURCE_ORIGIN_STATS
+	if (g_texture_cache)
+		g_texture_cache->NoteSourceOriginPresent();
+#endif
 	if (GSConfig.LoadTextureReplacements)
 		GSTextureReplacements::ProcessAsyncLoadedTextures();
 
