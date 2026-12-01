@@ -2869,6 +2869,7 @@ SCED-50041:
   region: "PAL-E"
   gsHWFixes:
     alignSprite: 1 # Fixes vertical lines.
+    gpuPaletteConversion: 2 # Lots of CLUTs in large textures, reduces texture uploads.
     mipmap: 0 # Reduces GPU texture sampling cost.
 SCED-50065:
   name: "Official PlayStation 2 Magazine Demo 1"
@@ -4713,6 +4714,7 @@ SCES-50001:
   compat: 5
   gsHWFixes:
     alignSprite: 1 # Fixes vertical lines.
+    gpuPaletteConversion: 2 # Lots of CLUTs in large textures, reduces texture uploads.
     mipmap: 0 # Reduces GPU texture sampling cost.
 SCES-50002:
   name: "FantaVision"
@@ -10861,6 +10863,7 @@ SCPS-56002:
   compat: 5
   gsHWFixes:
     alignSprite: 1 # Fixes vertical lines.
+    gpuPaletteConversion: 2 # Lots of CLUTs in large textures, reduces texture uploads.
     mipmap: 0 # Reduces GPU texture sampling cost.
 SCPS-56003:
   name: "Jak & Daxter - 구세계의 유산"
@@ -54894,6 +54897,7 @@ SLPS-20015:
   compat: 5
   gsHWFixes:
     alignSprite: 1 # Fixes vertical lines.
+    gpuPaletteConversion: 2 # Lots of CLUTs in large textures, reduces texture uploads.
     mipmap: 0 # Reduces GPU texture sampling cost.
 SLPS-20016:
   name: "ドリームオーディション"
@@ -63490,6 +63494,7 @@ SLPS-71501:
   region: "NTSC-J"
   gsHWFixes:
     alignSprite: 1 # Fixes vertical lines.
+    gpuPaletteConversion: 2 # Lots of CLUTs in large textures, reduces texture uploads.
     mipmap: 0 # Reduces GPU texture sampling cost.
 SLPS-71502:
   name: "リッジレーサーⅤ [MEGA HITS!]"
@@ -63587,6 +63592,7 @@ SLPS-73104:
   region: "NTSC-J"
   gsHWFixes:
     alignSprite: 1 # Fixes vertical lines.
+    gpuPaletteConversion: 2 # Lots of CLUTs in large textures, reduces texture uploads.
     mipmap: 0 # Reduces GPU texture sampling cost.
 SLPS-73105:
   name: "キン肉マン ジェネレーションズ [PlayStation2 the Best]"
@@ -64493,6 +64499,7 @@ SLUS-20001:
   compat: 5
   gsHWFixes:
     alignSprite: 1 # Fixes vertical lines.
+    gpuPaletteConversion: 2 # Lots of CLUTs in large textures, reduces texture uploads.
     mipmap: 0 # Reduces GPU texture sampling cost.
 SLUS-20002:
   name: "Ridge Racer V"
