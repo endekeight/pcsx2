@@ -101,6 +101,22 @@ TEST(GSTextureCacheSourceOrigin, EnumNamesDistinctAndNonEmpty)
 			EXPECT_TRUE(seen.insert(name).second) << "Duplicate mask verdict name: " << name;
 		}
 	}
+
+	{
+		const GSTCOverlapVerdict verdicts[] = {
+			GSTCOverlapVerdict::ReadOverlap,
+			GSTCOverlapVerdict::ExtentOnly,
+			GSTCOverlapVerdict::NoRead,
+		};
+		std::set<std::string> seen;
+		for (GSTCOverlapVerdict v : verdicts)
+		{
+			const char* name = GSTCOverlapVerdictName(v);
+			ASSERT_NE(name, nullptr);
+			EXPECT_GT(std::strlen(name), 0u);
+			EXPECT_TRUE(seen.insert(name).second) << "Duplicate overlap verdict name: " << name;
+		}
+	}
 }
 
 TEST(GSTextureCacheSourceOrigin, TrackedThreshold)
@@ -246,6 +262,38 @@ TEST(GSTextureCacheSourceOrigin, FormatRtDrawKeyExact)
 	const int len = GSTCSourceOriginFormatRtDrawKey(buf, sizeof(buf), true, 0x30, 0x0f000000u, 42);
 	const char* expected =
 		"GSTCSRCORIGIN: rtdraw_key kind=depth psm=0x30 mask=0x0f000000 count=42";
+	EXPECT_STREQ(buf, expected);
+	EXPECT_EQ(len, static_cast<int>(std::strlen(expected)));
+}
+
+TEST(GSTextureCacheSourceOrigin, ReadOverlapVerdict)
+{
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, false, 0, 0), GSTCOverlapVerdict::NoRead);
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, false, 0x180, 0x190), GSTCOverlapVerdict::NoRead);
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x180, 0x190), GSTCOverlapVerdict::ReadOverlap);
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x200, 0x210), GSTCOverlapVerdict::ExtentOnly);
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x0f0, 0x101), GSTCOverlapVerdict::ReadOverlap);
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x000, 0x100), GSTCOverlapVerdict::ExtentOnly);
+}
+
+TEST(GSTextureCacheSourceOrigin, FormatOverlapExact)
+{
+	const u64 verdict3[3] = {12, 34, 5};
+	char buf[512];
+	const int len = GSTCSourceOriginFormatOverlap(buf, sizeof(buf), verdict3);
+	const char* expected =
+		"GSTCSRCORIGIN: rtdraw_overlap read_overlap=12 extent_only=34 no_read=5";
+	EXPECT_STREQ(buf, expected);
+	EXPECT_EQ(len, static_cast<int>(std::strlen(expected)));
+}
+
+TEST(GSTextureCacheSourceOrigin, FormatOverlapKeyExact)
+{
+	char buf[512];
+	const int len = GSTCSourceOriginFormatOverlapKey(
+		buf, sizeof(buf), 0x100, 0x200, 0x050, 0x250, 0x180, 0x190, "read_overlap", 7);
+	const char* expected =
+		"GSTCSRCORIGIN: rtdraw_range draw=0x100-0x200 src=0x50-0x250 read=0x180-0x190 verdict=read_overlap count=7";
 	EXPECT_STREQ(buf, expected);
 	EXPECT_EQ(len, static_cast<int>(std::strlen(expected)));
 }

@@ -75,6 +75,7 @@ class GSHwHack;
 #if GS_TC_SOURCE_ORIGIN_STATS
 #include "GS/GSTextureCacheSourceOrigin.h"
 #include <map>
+#include <tuple>
 #include <unordered_map>
 #endif
 
@@ -819,11 +820,14 @@ public:
 	u64 m_source_origin_rtdraw_kind[3] = {};
 	u64 m_source_origin_rtdraw_verdict[3] = {};
 	std::map<u64, u64> m_source_origin_rtdraw_keys;
+	std::unordered_map<const Source*, GSVector4i> m_source_origin_read_rect;
+	u64 m_source_origin_overlap[3] = {};
+	std::map<std::tuple<u32, u32, u32, u32, u32, u32, u8>, u64> m_source_origin_overlap_keys;
 	u32 m_source_origin_presents = 0;
 	u32 m_source_origin_seq = 0;
 
 	void NoteSourceOriginPresent();
-	void NoteSourceOriginUpload(const Source* s, u32 blocks, u64 tex_bytes);
+	void NoteSourceOriginUpload(const Source* s, u32 blocks, u64 tex_bytes, const GSVector4i& rect, int level);
 	void NoteSourceOriginRemoved(const Source* s, GSTCRemoveSite site);
 	void NoteSourceOriginInvalidate(const Source* s);
 #endif

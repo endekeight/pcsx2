@@ -2617,6 +2617,33 @@ void GSTextureCache::NoteSourceOriginPresent()
 		Console.WriteLn("%s", buf);
 	}
 
+	GSTCSourceOriginFormatOverlap(buf, sizeof(buf), m_source_origin_overlap);
+	Console.WriteLn("%s", buf);
+	using OverlapKey = std::tuple<u32, u32, u32, u32, u32, u32, u8>;
+	std::vector<std::pair<OverlapKey, u64>> top_overlap(m_source_origin_overlap_keys.begin(), m_source_origin_overlap_keys.end());
+	std::sort(top_overlap.begin(), top_overlap.end(), [](const auto& a, const auto& b) {
+		if (a.second != b.second)
+			return a.second > b.second;
+		return a.first < b.first;
+	});
+	const size_t overlap_limit = std::min<size_t>(top_overlap.size(), 8);
+	for (size_t i = 0; i < overlap_limit; ++i)
+	{
+		const OverlapKey& k = top_overlap[i].first;
+		GSTCSourceOriginFormatOverlapKey(
+			buf,
+			sizeof(buf),
+			std::get<0>(k),
+			std::get<1>(k),
+			std::get<2>(k),
+			std::get<3>(k),
+			std::get<4>(k),
+			std::get<5>(k),
+			GSTCOverlapVerdictName(static_cast<GSTCOverlapVerdict>(std::get<6>(k))),
+			top_overlap[i].second);
+		Console.WriteLn("%s", buf);
+	}
+
 	std::vector<const GSTCSourceOriginRecord*> ordered;
 	ordered.reserve(m_source_origin.size());
 	for (const auto& kv : m_source_origin)
@@ -2641,6 +2668,8 @@ void GSTextureCache::NoteSourceOriginPresent()
 	std::fill(std::begin(m_source_origin_rtdraw_kind), std::end(m_source_origin_rtdraw_kind), 0);
 	std::fill(std::begin(m_source_origin_rtdraw_verdict), std::end(m_source_origin_rtdraw_verdict), 0);
 	m_source_origin_rtdraw_keys.clear();
+	std::fill(std::begin(m_source_origin_overlap), std::end(m_source_origin_overlap), 0);
+	m_source_origin_overlap_keys.clear();
 
 	for (auto it = m_source_origin.begin(); it != m_source_origin.end();)
 	{
@@ -2658,8 +2687,15 @@ void GSTextureCache::NoteSourceOriginPresent()
 	}
 }
 
-void GSTextureCache::NoteSourceOriginUpload(const Source* s, u32 blocks, u64 tex_bytes)
+void GSTextureCache::NoteSourceOriginUpload(const Source* s, u32 blocks, u64 tex_bytes, const GSVector4i& rect, int level)
 {
+	if (level == 0)
+	{
+		auto [rect_it, inserted] = m_source_origin_read_rect.emplace(s, rect);
+		if (!inserted)
+			rect_it->second = rect_it->second.runion(rect);
+	}
+
 	auto it = m_source_origin.find(s);
 	if (it != m_source_origin.end())
 	{
@@ -2690,6 +2726,8 @@ void GSTextureCache::NoteSourceOriginRemoved(const Source* s, GSTCRemoveSite sit
 		if (s->m_TEX0.PSM == PSMT4HL || s->m_TEX0.PSM == PSMT4HH)
 			m_source_origin_removed_pal4h[idx]++;
 	}
+
+	m_source_origin_read_rect.erase(s);
 }
 
 void GSTextureCache::NoteSourceOriginInvalidate(const Source* s)
@@ -5694,6 +5732,26 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 								static_cast<u64>(m_source_origin_draw_mask);
 							m_source_origin_rtdraw_keys[key]++;
 						}
+
+						const u32 src_end = s->UnwrappedEndBlock();
+						const auto rect_it = m_source_origin_read_rect.find(s);
+						const bool has_read = (rect_it != m_source_origin_read_rect.end());
+						const u32 read_start = has_read ?
+							GSLocalMemory::GetStartBlockAddress(s->m_TEX0.TBP0, s->m_TEX0.TBW, s->m_TEX0.PSM, rect_it->second) :
+							0;
+						const u32 read_end = has_read ?
+							GSLocalMemory::GetUnwrappedEndBlockAddress(s->m_TEX0.TBP0, s->m_TEX0.TBW, s->m_TEX0.PSM, rect_it->second) :
+							0;
+						const GSTCOverlapVerdict overlap_verdict = GSTCReadOverlapVerdict(start_bp, end_bp, has_read, read_start, read_end);
+						m_source_origin_overlap[static_cast<size_t>(overlap_verdict)]++;
+						m_source_origin_overlap_keys[{
+							start_bp,
+							end_bp,
+							static_cast<u32>(s->m_TEX0.TBP0),
+							src_end,
+							read_start,
+							read_end,
+							static_cast<u8>(overlap_verdict)}]++;
 					}
 #endif
 					m_src.RemoveAt(s);
@@ -7742,6 +7800,7 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 	}
 
 #if GS_TC_SOURCE_ORIGIN_STATS
+	m_source_origin_read_rect.erase(src);
 	if (GSTCSourceOriginTracked(src->m_texture->GetMemUsage()))
 	{
 		if (src == m_temporary_source)
@@ -8882,7 +8941,7 @@ void GSTextureCache::Source::Update(const GSVector4i& rect, int level)
 		Flush(m_write.count, level, off);
 #if GS_TC_SOURCE_ORIGIN_STATS
 		if (g_texture_cache)
-			g_texture_cache->NoteSourceOriginUpload(this, blocks, m_texture ? m_texture->GetMemUsage() : 0);
+			g_texture_cache->NoteSourceOriginUpload(this, blocks, m_texture ? m_texture->GetMemUsage() : 0, r, level);
 #endif
 	}
 }

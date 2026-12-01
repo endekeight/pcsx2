@@ -172,6 +172,36 @@ constexpr GSTCMaskVerdict GSTCDrawMaskVerdict(u32 draw_psm, u32 mask, u32 src_ps
 	return (written & source_bits) == 0 ? GSTCMaskVerdict::Preserved : GSTCMaskVerdict::Written;
 }
 
+enum class GSTCOverlapVerdict : u8
+{
+	ReadOverlap,
+	ExtentOnly,
+	NoRead,
+};
+
+inline const char* GSTCOverlapVerdictName(GSTCOverlapVerdict verdict)
+{
+	switch (verdict)
+	{
+		case GSTCOverlapVerdict::ReadOverlap:
+			return "read_overlap";
+		case GSTCOverlapVerdict::ExtentOnly:
+			return "extent_only";
+		case GSTCOverlapVerdict::NoRead:
+			return "no_read";
+	}
+	return "no_read";
+}
+
+constexpr GSTCOverlapVerdict GSTCReadOverlapVerdict(u32 draw_start, u32 draw_end, bool has_read, u32 read_start, u32 read_end)
+{
+	if (!has_read)
+		return GSTCOverlapVerdict::NoRead;
+	if (draw_end > read_start && draw_start < read_end)
+		return GSTCOverlapVerdict::ReadOverlap;
+	return GSTCOverlapVerdict::ExtentOnly;
+}
+
 constexpr u32 GSTC_SOURCE_ORIGIN_MIN_BYTES = 1048576;
 
 constexpr bool GSTCSourceOriginTracked(u64 bytes)
@@ -314,5 +344,42 @@ inline int GSTCSourceOriginFormatRtDrawKey(char* buf, size_t size, bool depth, u
 		depth ? "depth" : "frame",
 		psm,
 		mask,
+		static_cast<unsigned long long>(count));
+}
+
+inline int GSTCSourceOriginFormatOverlap(char* buf, size_t size, const u64* verdict3)
+{
+	return std::snprintf(
+		buf,
+		size,
+		"GSTCSRCORIGIN: rtdraw_overlap read_overlap=%llu extent_only=%llu no_read=%llu",
+		static_cast<unsigned long long>(verdict3[static_cast<size_t>(GSTCOverlapVerdict::ReadOverlap)]),
+		static_cast<unsigned long long>(verdict3[static_cast<size_t>(GSTCOverlapVerdict::ExtentOnly)]),
+		static_cast<unsigned long long>(verdict3[static_cast<size_t>(GSTCOverlapVerdict::NoRead)]));
+}
+
+inline int GSTCSourceOriginFormatOverlapKey(
+	char* buf,
+	size_t size,
+	u32 draw_start,
+	u32 draw_end,
+	u32 src_tbp,
+	u32 src_end,
+	u32 read_start,
+	u32 read_end,
+	const char* verdict,
+	u64 count)
+{
+	return std::snprintf(
+		buf,
+		size,
+		"GSTCSRCORIGIN: rtdraw_range draw=0x%x-0x%x src=0x%x-0x%x read=0x%x-0x%x verdict=%s count=%llu",
+		draw_start,
+		draw_end,
+		src_tbp,
+		src_end,
+		read_start,
+		read_end,
+		verdict,
 		static_cast<unsigned long long>(count));
 }
