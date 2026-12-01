@@ -271,9 +271,13 @@ TEST(GSTextureCacheSourceOrigin, ReadOverlapVerdict)
 	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, false, 0, 0), GSTCOverlapVerdict::NoRead);
 	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, false, 0x180, 0x190), GSTCOverlapVerdict::NoRead);
 	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x180, 0x190), GSTCOverlapVerdict::ReadOverlap);
-	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x200, 0x210), GSTCOverlapVerdict::ExtentOnly);
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x200, 0x210), GSTCOverlapVerdict::ReadOverlap);
 	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x0f0, 0x101), GSTCOverlapVerdict::ReadOverlap);
-	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x000, 0x100), GSTCOverlapVerdict::ExtentOnly);
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x000, 0x100), GSTCOverlapVerdict::ReadOverlap);
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x201, 0x210), GSTCOverlapVerdict::ExtentOnly);
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x100, 0x200, true, 0x000, 0x0ff), GSTCOverlapVerdict::ExtentOnly);
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x150, 0x150, true, 0x150, 0x150), GSTCOverlapVerdict::ReadOverlap);
+	EXPECT_EQ(GSTCReadOverlapVerdict(0x150, 0x150, true, 0x151, 0x151), GSTCOverlapVerdict::ExtentOnly);
 }
 
 TEST(GSTextureCacheSourceOrigin, FormatOverlapExact)

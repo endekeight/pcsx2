@@ -193,11 +193,12 @@ inline const char* GSTCOverlapVerdictName(GSTCOverlapVerdict verdict)
 	return "no_read";
 }
 
+// Both [draw_start, draw_end] and [read_start, read_end] are inclusive end-block ranges.
 constexpr GSTCOverlapVerdict GSTCReadOverlapVerdict(u32 draw_start, u32 draw_end, bool has_read, u32 read_start, u32 read_end)
 {
 	if (!has_read)
 		return GSTCOverlapVerdict::NoRead;
-	if (draw_end > read_start && draw_start < read_end)
+	if (draw_end >= read_start && draw_start <= read_end)
 		return GSTCOverlapVerdict::ReadOverlap;
 	return GSTCOverlapVerdict::ExtentOnly;
 }

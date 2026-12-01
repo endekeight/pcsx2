@@ -37,6 +37,12 @@
 #endif
 #if GS_TC_SOURCE_ORIGIN_STATS
 #include <algorithm>
+#include <cstdint>
+#include <iterator>
+#include <map>
+#include <tuple>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 #endif
 
@@ -2697,7 +2703,7 @@ void GSTextureCache::NoteSourceOriginUpload(const Source* s, u32 blocks, u64 tex
 	}
 
 	auto it = m_source_origin.find(s);
-	if (it != m_source_origin.end())
+	if (it != m_source_origin.end() && it->second.removed == 0)
 	{
 		it->second.upload_blocks += blocks;
 		it->second.updates++;
@@ -2733,7 +2739,7 @@ void GSTextureCache::NoteSourceOriginRemoved(const Source* s, GSTCRemoveSite sit
 void GSTextureCache::NoteSourceOriginInvalidate(const Source* s)
 {
 	auto it = m_source_origin.find(s);
-	if (it != m_source_origin.end())
+	if (it != m_source_origin.end() && it->second.removed == 0)
 		it->second.inval_pages++;
 }
 #endif
@@ -7178,6 +7184,9 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 #endif
 	const GSLocalMemory::psm_t& psm = GSLocalMemory::m_psm[TEX0.PSM];
 	Source* src = new Source(TEX0, TEXA);
+#if GS_TC_SOURCE_ORIGIN_STATS
+	m_source_origin_read_rect.erase(src);
+#endif
 
 	// For debugging, we have an option to force copies instead of sampling the target directly.
 	static constexpr bool force_target_copy = false;
@@ -7800,7 +7809,6 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 	}
 
 #if GS_TC_SOURCE_ORIGIN_STATS
-	m_source_origin_read_rect.erase(src);
 	if (GSTCSourceOriginTracked(src->m_texture->GetMemUsage()))
 	{
 		if (src == m_temporary_source)
@@ -9971,6 +9979,9 @@ void GSTextureCache::InvalidateTemporarySource()
 	if (!m_temporary_source)
 		return;
 
+#if GS_TC_SOURCE_ORIGIN_STATS
+	m_source_origin_read_rect.erase(m_temporary_source);
+#endif
 	delete m_temporary_source;
 	m_temporary_source = nullptr;
 }
