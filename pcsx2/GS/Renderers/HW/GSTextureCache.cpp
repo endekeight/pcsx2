@@ -2598,6 +2598,25 @@ void GSTextureCache::NoteSourceOriginPresent()
 	GSTCSourceOriginFormatRemovals(buf, sizeof(buf), "removed_pal4h", m_source_origin_removed_pal4h);
 	Console.WriteLn("%s", buf);
 
+	GSTCSourceOriginFormatRtDraw(buf, sizeof(buf), m_source_origin_rtdraw_kind, m_source_origin_rtdraw_verdict);
+	Console.WriteLn("%s", buf);
+	std::vector<std::pair<u64, u64>> top_keys(m_source_origin_rtdraw_keys.begin(), m_source_origin_rtdraw_keys.end());
+	std::sort(top_keys.begin(), top_keys.end(), [](const std::pair<u64, u64>& a, const std::pair<u64, u64>& b) {
+		if (a.second != b.second)
+			return a.second > b.second;
+		return a.first < b.first;
+	});
+	const size_t key_limit = std::min<size_t>(top_keys.size(), 8);
+	for (size_t i = 0; i < key_limit; ++i)
+	{
+		const u64 key = top_keys[i].first;
+		const bool depth = (key >> 40) == static_cast<u64>(SourceOriginDrawKind::Depth);
+		const u32 psm = static_cast<u32>((key >> 32) & 0xFFu);
+		const u32 mask = static_cast<u32>(key & 0xFFFFFFFFu);
+		GSTCSourceOriginFormatRtDrawKey(buf, sizeof(buf), depth, psm, mask, top_keys[i].second);
+		Console.WriteLn("%s", buf);
+	}
+
 	std::vector<const GSTCSourceOriginRecord*> ordered;
 	ordered.reserve(m_source_origin.size());
 	for (const auto& kv : m_source_origin)
@@ -2619,6 +2638,9 @@ void GSTextureCache::NoteSourceOriginPresent()
 	m_source_origin_untracked_ge1m_blocks = 0;
 	std::fill(std::begin(m_source_origin_removed_ge1m), std::end(m_source_origin_removed_ge1m), 0);
 	std::fill(std::begin(m_source_origin_removed_pal4h), std::end(m_source_origin_removed_pal4h), 0);
+	std::fill(std::begin(m_source_origin_rtdraw_kind), std::end(m_source_origin_rtdraw_kind), 0);
+	std::fill(std::begin(m_source_origin_rtdraw_verdict), std::end(m_source_origin_rtdraw_verdict), 0);
+	m_source_origin_rtdraw_keys.clear();
 
 	for (auto it = m_source_origin.begin(); it != m_source_origin.end();)
 	{
@@ -5657,6 +5679,22 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 				{
 #if GS_TC_SOURCE_ORIGIN_STATS
 					m_source_origin_remove_site = GSTCRemoveSite::InvalRtDraw;
+					if (s->m_TEX0.PSM == PSMT8H || s->m_TEX0.PSM == PSMT4HL || s->m_TEX0.PSM == PSMT4HH)
+					{
+						const size_t kind_idx = static_cast<size_t>(m_source_origin_draw_kind);
+						m_source_origin_rtdraw_kind[kind_idx]++;
+						const GSTCMaskVerdict verdict = (m_source_origin_draw_kind == SourceOriginDrawKind::Other) ?
+							GSTCMaskVerdict::NotApplicable :
+							GSTCDrawMaskVerdict(m_source_origin_draw_psm, m_source_origin_draw_mask, s->m_TEX0.PSM);
+						m_source_origin_rtdraw_verdict[static_cast<size_t>(verdict)]++;
+						if (m_source_origin_draw_kind != SourceOriginDrawKind::Other)
+						{
+							const u64 key = (static_cast<u64>(kind_idx) << 40) |
+								(static_cast<u64>(m_source_origin_draw_psm & 0xFFu) << 32) |
+								static_cast<u64>(m_source_origin_draw_mask);
+							m_source_origin_rtdraw_keys[key]++;
+						}
+					}
 #endif
 					m_src.RemoveAt(s);
 				}

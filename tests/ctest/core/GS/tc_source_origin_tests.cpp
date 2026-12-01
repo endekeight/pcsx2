@@ -85,6 +85,22 @@ TEST(GSTextureCacheSourceOrigin, EnumNamesDistinctAndNonEmpty)
 			EXPECT_TRUE(seen.insert(name).second) << "Duplicate remove site name: " << name;
 		}
 	}
+
+	{
+		const GSTCMaskVerdict verdicts[] = {
+			GSTCMaskVerdict::Preserved,
+			GSTCMaskVerdict::Written,
+			GSTCMaskVerdict::NotApplicable,
+		};
+		std::set<std::string> seen;
+		for (GSTCMaskVerdict v : verdicts)
+		{
+			const char* name = GSTCMaskVerdictName(v);
+			ASSERT_NE(name, nullptr);
+			EXPECT_GT(std::strlen(name), 0u);
+			EXPECT_TRUE(seen.insert(name).second) << "Duplicate mask verdict name: " << name;
+		}
+	}
 }
 
 TEST(GSTextureCacheSourceOrigin, TrackedThreshold)
@@ -189,4 +205,47 @@ TEST(GSTextureCacheSourceOrigin, FormatTruncation)
 	EXPECT_EQ(trunc_len, full_len);
 	EXPECT_EQ(small_buf[15], '\0');
 	EXPECT_EQ(std::strncmp(small_buf, full, 15), 0);
+}
+
+TEST(GSTextureCacheSourceOrigin, DrawMaskVerdict)
+{
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x00, 0x00000000u, 0x24), GSTCMaskVerdict::Written);
+
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x00, 0xFF000000u, 0x24), GSTCMaskVerdict::Preserved);
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x00, 0xFF000000u, 0x2C), GSTCMaskVerdict::Preserved);
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x00, 0xFF000000u, 0x1B), GSTCMaskVerdict::Preserved);
+
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x00, 0xF0000000u, 0x24), GSTCMaskVerdict::Written);
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x00, 0xF0000000u, 0x2C), GSTCMaskVerdict::Preserved);
+
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x00, 0x0F000000u, 0x24), GSTCMaskVerdict::Preserved);
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x00, 0x0F000000u, 0x2C), GSTCMaskVerdict::Written);
+
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x01, 0x00000000u, 0x24), GSTCMaskVerdict::Preserved);
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x30, 0x00000000u, 0x2C), GSTCMaskVerdict::Written);
+
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x02, 0x00000000u, 0x24), GSTCMaskVerdict::NotApplicable);
+	EXPECT_EQ(GSTCDrawMaskVerdict(0x00, 0x00000000u, 0x13), GSTCMaskVerdict::NotApplicable);
+}
+
+TEST(GSTextureCacheSourceOrigin, FormatRtDrawExact)
+{
+	const u64 kind3[3] = {1, 20, 3};
+	const u64 verdict3[3] = {15, 7, 2};
+	char buf[512];
+	const int len = GSTCSourceOriginFormatRtDraw(buf, sizeof(buf), kind3, verdict3);
+	const char* expected =
+		"GSTCSRCORIGIN: rtdraw_pal other=1 frame=20 depth=3 preserved=15 written=7 not_applicable=2";
+	EXPECT_STREQ(buf, expected);
+	EXPECT_EQ(len, static_cast<int>(std::strlen(expected)));
+}
+
+TEST(GSTextureCacheSourceOrigin, FormatRtDrawKeyExact)
+{
+	char buf[512];
+	const int len = GSTCSourceOriginFormatRtDrawKey(buf, sizeof(buf), true, 0x30, 0x0f000000u, 42);
+	const char* expected =
+		"GSTCSRCORIGIN: rtdraw_key kind=depth psm=0x30 mask=0x0f000000 count=42";
+	EXPECT_STREQ(buf, expected);
+	EXPECT_EQ(len, static_cast<int>(std::strlen(expected)));
 }

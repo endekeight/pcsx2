@@ -74,6 +74,7 @@ class GSHwHack;
 #endif
 #if GS_TC_SOURCE_ORIGIN_STATS
 #include "GS/GSTextureCacheSourceOrigin.h"
+#include <map>
 #include <unordered_map>
 #endif
 
@@ -806,6 +807,18 @@ public:
 	u64 m_source_origin_untracked_ge1m_blocks = 0;
 	u64 m_source_origin_removed_ge1m[static_cast<size_t>(GSTCRemoveSite::Count)] = {};
 	u64 m_source_origin_removed_pal4h[static_cast<size_t>(GSTCRemoveSite::Count)] = {};
+	enum class SourceOriginDrawKind : u8
+	{
+		Other,
+		Frame,
+		Depth,
+	};
+	SourceOriginDrawKind m_source_origin_draw_kind = SourceOriginDrawKind::Other;
+	u32 m_source_origin_draw_psm = 0;
+	u32 m_source_origin_draw_mask = 0;
+	u64 m_source_origin_rtdraw_kind[3] = {};
+	u64 m_source_origin_rtdraw_verdict[3] = {};
+	std::map<u64, u64> m_source_origin_rtdraw_keys;
 	u32 m_source_origin_presents = 0;
 	u32 m_source_origin_seq = 0;
 

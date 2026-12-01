@@ -127,6 +127,51 @@ inline const char* GSTCRemoveSiteName(GSTCRemoveSite site)
 	}
 }
 
+enum class GSTCMaskVerdict : u8
+{
+	Preserved,
+	Written,
+	NotApplicable,
+};
+
+inline const char* GSTCMaskVerdictName(GSTCMaskVerdict verdict)
+{
+	switch (verdict)
+	{
+		case GSTCMaskVerdict::Preserved:
+			return "preserved";
+		case GSTCMaskVerdict::Written:
+			return "written";
+		case GSTCMaskVerdict::NotApplicable:
+			return "not_applicable";
+	}
+	return "not_applicable";
+}
+
+constexpr GSTCMaskVerdict GSTCDrawMaskVerdict(u32 draw_psm, u32 mask, u32 src_psm)
+{
+	u32 draw_bits = 0;
+	if (draw_psm == 0x00 || draw_psm == 0x30)
+		draw_bits = 0xFFFFFFFFu;
+	else if (draw_psm == 0x01 || draw_psm == 0x31)
+		draw_bits = 0x00FFFFFFu;
+	else
+		return GSTCMaskVerdict::NotApplicable;
+
+	u32 source_bits = 0;
+	if (src_psm == 0x1B)
+		source_bits = 0xFF000000u;
+	else if (src_psm == 0x24)
+		source_bits = 0x0F000000u;
+	else if (src_psm == 0x2C)
+		source_bits = 0xF0000000u;
+	else
+		return GSTCMaskVerdict::NotApplicable;
+
+	const u32 written = draw_bits & ~mask;
+	return (written & source_bits) == 0 ? GSTCMaskVerdict::Preserved : GSTCMaskVerdict::Written;
+}
+
 constexpr u32 GSTC_SOURCE_ORIGIN_MIN_BYTES = 1048576;
 
 constexpr bool GSTCSourceOriginTracked(u64 bytes)
@@ -244,4 +289,30 @@ inline int GSTCSourceOriginFormatRemovals(char* buf, size_t size, const char* la
 		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::Aged)]),
 		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::RemoveAll)]),
 		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::Unknown)]));
+}
+
+inline int GSTCSourceOriginFormatRtDraw(char* buf, size_t size, const u64* kind3, const u64* verdict3)
+{
+	return std::snprintf(
+		buf,
+		size,
+		"GSTCSRCORIGIN: rtdraw_pal other=%llu frame=%llu depth=%llu preserved=%llu written=%llu not_applicable=%llu",
+		static_cast<unsigned long long>(kind3[0]),
+		static_cast<unsigned long long>(kind3[1]),
+		static_cast<unsigned long long>(kind3[2]),
+		static_cast<unsigned long long>(verdict3[static_cast<size_t>(GSTCMaskVerdict::Preserved)]),
+		static_cast<unsigned long long>(verdict3[static_cast<size_t>(GSTCMaskVerdict::Written)]),
+		static_cast<unsigned long long>(verdict3[static_cast<size_t>(GSTCMaskVerdict::NotApplicable)]));
+}
+
+inline int GSTCSourceOriginFormatRtDrawKey(char* buf, size_t size, bool depth, u32 psm, u32 mask, u64 count)
+{
+	return std::snprintf(
+		buf,
+		size,
+		"GSTCSRCORIGIN: rtdraw_key kind=%s psm=0x%x mask=0x%08x count=%llu",
+		depth ? "depth" : "frame",
+		psm,
+		mask,
+		static_cast<unsigned long long>(count));
 }

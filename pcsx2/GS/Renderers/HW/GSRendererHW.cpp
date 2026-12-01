@@ -5418,7 +5418,15 @@ void GSRendererHW::Draw()
 #if GS_TC_LOOKUP_STATS
 		g_texture_cache->m_lookup_stats_site = GSTextureCache::LOOKUP_STATS_SITE_DRAW_IVM;
 #endif
+#if GS_TC_SOURCE_ORIGIN_STATS
+		g_texture_cache->m_source_origin_draw_kind = GSTextureCache::SourceOriginDrawKind::Frame;
+		g_texture_cache->m_source_origin_draw_psm = m_cached_ctx.FRAME.PSM;
+		g_texture_cache->m_source_origin_draw_mask = fm;
+#endif
 		g_texture_cache->InvalidateVideoMem(context->offset.fb, real_rect, false);
+#if GS_TC_SOURCE_ORIGIN_STATS
+		g_texture_cache->m_source_origin_draw_kind = GSTextureCache::SourceOriginDrawKind::Other;
+#endif
 #if GS_TC_LOOKUP_STATS
 		g_texture_cache->m_lookup_stats_site = GSTextureCache::LOOKUP_STATS_SITE_OTHER;
 #endif
@@ -5440,7 +5448,15 @@ void GSRendererHW::Draw()
 #if GS_TC_LOOKUP_STATS
 		g_texture_cache->m_lookup_stats_site = GSTextureCache::LOOKUP_STATS_SITE_DRAW_IVM;
 #endif
+#if GS_TC_SOURCE_ORIGIN_STATS
+		g_texture_cache->m_source_origin_draw_kind = GSTextureCache::SourceOriginDrawKind::Depth;
+		g_texture_cache->m_source_origin_draw_psm = m_cached_ctx.ZBUF.PSM;
+		g_texture_cache->m_source_origin_draw_mask = zm;
+#endif
 		g_texture_cache->InvalidateVideoMem(context->offset.zb, real_rect, false);
+#if GS_TC_SOURCE_ORIGIN_STATS
+		g_texture_cache->m_source_origin_draw_kind = GSTextureCache::SourceOriginDrawKind::Other;
+#endif
 #if GS_TC_LOOKUP_STATS
 		g_texture_cache->m_lookup_stats_site = GSTextureCache::LOOKUP_STATS_SITE_OTHER;
 #endif
