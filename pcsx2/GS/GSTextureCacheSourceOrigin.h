@@ -83,6 +83,50 @@ inline const char* GSTCCacheRuleName(GSTCCacheRule rule)
 	return "unknown";
 }
 
+enum class GSTCRemoveSite : u8
+{
+	None,
+	LookupRtExtent,
+	InvalRtDraw,
+	InvalRtHalf,
+	InvalHashOrNoPartial,
+	InvalRtInput,
+	TargetRemoved,
+	Aged,
+	RemoveAll,
+	Unknown,
+	Count,
+};
+
+inline const char* GSTCRemoveSiteName(GSTCRemoveSite site)
+{
+	switch (site)
+	{
+		case GSTCRemoveSite::None:
+			return "none";
+		case GSTCRemoveSite::LookupRtExtent:
+			return "lookup_rt_extent";
+		case GSTCRemoveSite::InvalRtDraw:
+			return "inval_rt_draw";
+		case GSTCRemoveSite::InvalRtHalf:
+			return "inval_rt_half";
+		case GSTCRemoveSite::InvalHashOrNoPartial:
+			return "inval_hash_or_nopartial";
+		case GSTCRemoveSite::InvalRtInput:
+			return "inval_rt_input";
+		case GSTCRemoveSite::TargetRemoved:
+			return "target_removed";
+		case GSTCRemoveSite::Aged:
+			return "aged";
+		case GSTCRemoveSite::RemoveAll:
+			return "remove_all";
+		case GSTCRemoveSite::Unknown:
+			return "unknown";
+		default:
+			return "unknown";
+	}
+}
+
 constexpr u32 GSTC_SOURCE_ORIGIN_MIN_BYTES = 1048576;
 
 constexpr bool GSTCSourceOriginTracked(u64 bytes)
@@ -120,6 +164,7 @@ struct GSTCSourceOriginRecord
 	u64 upload_blocks = 0;
 	u64 updates = 0;
 	u32 removed = 0;
+	GSTCRemoveSite remove_site = GSTCRemoveSite::None;
 };
 
 inline int GSTCSourceOriginFormat(char* buf, size_t size, const GSTCSourceOriginRecord& r)
@@ -127,7 +172,7 @@ inline int GSTCSourceOriginFormat(char* buf, size_t size, const GSTCSourceOrigin
 	return std::snprintf(
 		buf,
 		size,
-		"GSTCSRCORIGIN: seq=%u gl=%u tbp=0x%x tbw=%u psm=0x%x tw=%u th=%u wms=%u wmt=%u region=%d,%d,%d,%d size=%dx%d bytes=%llu fmt=%u paltex=%u pal=%u branch=%s hc=%s cache_rule=%s preload=%u force_temp=%u inval_pages=%llu upload_blocks=%llu updates=%llu removed=%u",
+		"GSTCSRCORIGIN: seq=%u gl=%u tbp=0x%x tbw=%u psm=0x%x tw=%u th=%u wms=%u wmt=%u region=%d,%d,%d,%d size=%dx%d bytes=%llu fmt=%u paltex=%u pal=%u branch=%s hc=%s cache_rule=%s preload=%u force_temp=%u inval_pages=%llu upload_blocks=%llu updates=%llu removed=%u site=%s",
 		r.seq,
 		r.gl,
 		r.tbp,
@@ -155,7 +200,8 @@ inline int GSTCSourceOriginFormat(char* buf, size_t size, const GSTCSourceOrigin
 		static_cast<unsigned long long>(r.inval_pages),
 		static_cast<unsigned long long>(r.upload_blocks),
 		static_cast<unsigned long long>(r.updates),
-		r.removed);
+		r.removed,
+		GSTCRemoveSiteName(r.remove_site));
 }
 
 inline int GSTCSourceOriginFormatWindow(
@@ -180,4 +226,22 @@ inline int GSTCSourceOriginFormatWindow(
 		static_cast<unsigned long long>(untracked_blocks),
 		static_cast<unsigned long long>(untracked_ge1m_blocks),
 		preload);
+}
+
+inline int GSTCSourceOriginFormatRemovals(char* buf, size_t size, const char* label, const u64* counts)
+{
+	return std::snprintf(
+		buf,
+		size,
+		"GSTCSRCORIGIN: %s lookup_rt_extent=%llu inval_rt_draw=%llu inval_rt_half=%llu inval_hash_or_nopartial=%llu inval_rt_input=%llu target_removed=%llu aged=%llu remove_all=%llu unknown=%llu",
+		label,
+		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::LookupRtExtent)]),
+		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::InvalRtDraw)]),
+		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::InvalRtHalf)]),
+		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::InvalHashOrNoPartial)]),
+		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::InvalRtInput)]),
+		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::TargetRemoved)]),
+		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::Aged)]),
+		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::RemoveAll)]),
+		static_cast<unsigned long long>(counts[static_cast<size_t>(GSTCRemoveSite::Unknown)]));
 }

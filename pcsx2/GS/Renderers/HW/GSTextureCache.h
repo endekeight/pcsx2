@@ -799,16 +799,19 @@ public:
 	std::unordered_map<const Source*, GSTCSourceOriginRecord> m_source_origin;
 	GSTCHashReason m_source_origin_hc = GSTCHashReason::NotCalled;
 	GSTCCacheRule m_source_origin_cache_rule = GSTCCacheRule::None;
+	GSTCRemoveSite m_source_origin_remove_site = GSTCRemoveSite::Unknown;
 	u64 m_source_origin_created_ge1m = 0;
 	u64 m_source_origin_created_temp_ge1m = 0;
 	u64 m_source_origin_untracked_blocks = 0;
 	u64 m_source_origin_untracked_ge1m_blocks = 0;
+	u64 m_source_origin_removed_ge1m[static_cast<size_t>(GSTCRemoveSite::Count)] = {};
+	u64 m_source_origin_removed_pal4h[static_cast<size_t>(GSTCRemoveSite::Count)] = {};
 	u32 m_source_origin_presents = 0;
 	u32 m_source_origin_seq = 0;
 
 	void NoteSourceOriginPresent();
 	void NoteSourceOriginUpload(const Source* s, u32 blocks, u64 tex_bytes);
-	void NoteSourceOriginRemoved(const Source* s);
+	void NoteSourceOriginRemoved(const Source* s, GSTCRemoveSite site);
 	void NoteSourceOriginInvalidate(const Source* s);
 #endif
 

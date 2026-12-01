@@ -1416,6 +1416,9 @@ GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const 
 
 	if (src && src->m_from_target && GSConfig.UserHacks_TextureInsideRt >= GSTextureInRtMode::MergeTargets && GSLocalMemory::GetUnwrappedEndBlockAddress(TEX0.TBP0, TEX0.TBW, TEX0.PSM, r) > src->m_from_target->m_end_block)
 	{
+#if GS_TC_SOURCE_ORIGIN_STATS
+		m_source_origin_remove_site = GSTCRemoveSite::LookupRtExtent;
+#endif
 		m_src.RemoveAt(src);
 		src = nullptr;
 	}
@@ -2590,6 +2593,11 @@ void GSTextureCache::NoteSourceOriginPresent()
 		static_cast<u32>(GSConfig.TexturePreloading));
 	Console.WriteLn("%s", buf);
 
+	GSTCSourceOriginFormatRemovals(buf, sizeof(buf), "removed_ge1m", m_source_origin_removed_ge1m);
+	Console.WriteLn("%s", buf);
+	GSTCSourceOriginFormatRemovals(buf, sizeof(buf), "removed_pal4h", m_source_origin_removed_pal4h);
+	Console.WriteLn("%s", buf);
+
 	std::vector<const GSTCSourceOriginRecord*> ordered;
 	ordered.reserve(m_source_origin.size());
 	for (const auto& kv : m_source_origin)
@@ -2609,6 +2617,8 @@ void GSTextureCache::NoteSourceOriginPresent()
 	m_source_origin_created_temp_ge1m = 0;
 	m_source_origin_untracked_blocks = 0;
 	m_source_origin_untracked_ge1m_blocks = 0;
+	std::fill(std::begin(m_source_origin_removed_ge1m), std::end(m_source_origin_removed_ge1m), 0);
+	std::fill(std::begin(m_source_origin_removed_pal4h), std::end(m_source_origin_removed_pal4h), 0);
 
 	for (auto it = m_source_origin.begin(); it != m_source_origin.end();)
 	{
@@ -2642,11 +2652,22 @@ void GSTextureCache::NoteSourceOriginUpload(const Source* s, u32 blocks, u64 tex
 	}
 }
 
-void GSTextureCache::NoteSourceOriginRemoved(const Source* s)
+void GSTextureCache::NoteSourceOriginRemoved(const Source* s, GSTCRemoveSite site)
 {
 	auto it = m_source_origin.find(s);
 	if (it != m_source_origin.end())
+	{
 		it->second.removed = 1;
+		it->second.remove_site = site;
+	}
+
+	const size_t idx = static_cast<size_t>(site);
+	if (idx < std::size(m_source_origin_removed_ge1m) && s->m_texture && GSTCSourceOriginTracked(s->m_texture->GetMemUsage()))
+	{
+		m_source_origin_removed_ge1m[idx]++;
+		if (s->m_TEX0.PSM == PSMT4HL || s->m_TEX0.PSM == PSMT4HH)
+			m_source_origin_removed_pal4h[idx]++;
+	}
 }
 
 void GSTextureCache::NoteSourceOriginInvalidate(const Source* s)
@@ -5634,6 +5655,9 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 				if ((GSUtil::HasSharedBits(psm, s->m_TEX0.PSM) && (end_bp > s->m_TEX0.TBP0 && start_bp < s->UnwrappedEndBlock()) && !s->m_target) ||
 					(GSUtil::HasSharedBits(bp, psm, s->m_from_target_TEX0.TBP0, s->m_TEX0.PSM) && s->m_target))
 				{
+#if GS_TC_SOURCE_ORIGIN_STATS
+					m_source_origin_remove_site = GSTCRemoveSite::InvalRtDraw;
+#endif
 					m_src.RemoveAt(s);
 				}
 			}
@@ -5662,6 +5686,9 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 
 					if (GSUtil::HasSharedBits(bbp, psm, s->m_TEX0.TBP0, s->m_TEX0.PSM))
 					{
+#if GS_TC_SOURCE_ORIGIN_STATS
+						m_source_origin_remove_site = GSTCRemoveSite::InvalRtHalf;
+#endif
 						m_src.RemoveAt(s);
 					}
 				}
@@ -5708,6 +5735,9 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 					// we can just re-hash and create a new source from the cached texture.
 					if (s->m_from_hash_cache || (GSConfig.UserHacks_DisablePartialInvalidation && s->m_repeating))
 					{
+#if GS_TC_SOURCE_ORIGIN_STATS
+						m_source_origin_remove_site = GSTCRemoveSite::InvalHashOrNoPartial;
+#endif
 						m_src.RemoveAt(s);
 					}
 					else
@@ -5747,6 +5777,9 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 
 					if (b)
 					{
+#if GS_TC_SOURCE_ORIGIN_STATS
+						m_source_origin_remove_site = GSTCRemoveSite::InvalRtInput;
+#endif
 						m_src.RemoveAt(s);
 					}
 				}
@@ -6908,6 +6941,9 @@ void GSTextureCache::InvalidateSourcesFromTarget(const Target* t)
 		if (src->m_from_target == t)
 		{
 			GL_CACHE("TC: Removing source at %x referencing target", src->m_TEX0.TBP0);
+#if GS_TC_SOURCE_ORIGIN_STATS
+			m_source_origin_remove_site = GSTCRemoveSite::TargetRemoved;
+#endif
 			m_src.RemoveAt(src);
 		}
 	}
@@ -6963,7 +6999,12 @@ void GSTextureCache::IncAge()
 
 		++i;
 		if (++s->m_age > ((!s->m_from_hash_cache && s->CanPreload()) ? max_preload_age : max_age))
+		{
+#if GS_TC_SOURCE_ORIGIN_STATS
+			m_source_origin_remove_site = GSTCRemoveSite::Aged;
+#endif
 			m_src.RemoveAt(s);
+		}
 	}
 
 	AgeHashCache();
@@ -9563,7 +9604,7 @@ void GSTextureCache::SourceMap::RemoveAll()
 
 #if GS_TC_SOURCE_ORIGIN_STATS
 		if (g_texture_cache)
-			g_texture_cache->NoteSourceOriginRemoved(s);
+			g_texture_cache->NoteSourceOriginRemoved(s, GSTCRemoveSite::RemoveAll);
 #endif
 		delete s;
 	}
@@ -9603,7 +9644,10 @@ void GSTextureCache::SourceMap::RemoveAt(Source* s)
 
 #if GS_TC_SOURCE_ORIGIN_STATS
 	if (g_texture_cache)
-		g_texture_cache->NoteSourceOriginRemoved(s);
+	{
+		g_texture_cache->NoteSourceOriginRemoved(s, g_texture_cache->m_source_origin_remove_site);
+		g_texture_cache->m_source_origin_remove_site = GSTCRemoveSite::Unknown;
+	}
 #endif
 
 	delete s;

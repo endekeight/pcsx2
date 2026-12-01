@@ -62,6 +62,29 @@ TEST(GSTextureCacheSourceOrigin, EnumNamesDistinctAndNonEmpty)
 			EXPECT_TRUE(seen.insert(name).second) << "Duplicate cache rule name: " << name;
 		}
 	}
+
+	{
+		const GSTCRemoveSite sites[] = {
+			GSTCRemoveSite::None,
+			GSTCRemoveSite::LookupRtExtent,
+			GSTCRemoveSite::InvalRtDraw,
+			GSTCRemoveSite::InvalRtHalf,
+			GSTCRemoveSite::InvalHashOrNoPartial,
+			GSTCRemoveSite::InvalRtInput,
+			GSTCRemoveSite::TargetRemoved,
+			GSTCRemoveSite::Aged,
+			GSTCRemoveSite::RemoveAll,
+			GSTCRemoveSite::Unknown,
+		};
+		std::set<std::string> seen;
+		for (GSTCRemoveSite s : sites)
+		{
+			const char* name = GSTCRemoveSiteName(s);
+			ASSERT_NE(name, nullptr);
+			EXPECT_GT(std::strlen(name), 0u);
+			EXPECT_TRUE(seen.insert(name).second) << "Duplicate remove site name: " << name;
+		}
+	}
 }
 
 TEST(GSTextureCacheSourceOrigin, TrackedThreshold)
@@ -106,7 +129,7 @@ TEST(GSTextureCacheSourceOrigin, FormatRecordExact)
 	char buf[512];
 	const int len = GSTCSourceOriginFormat(buf, sizeof(buf), rec);
 	const char* expected =
-		"GSTCSRCORIGIN: seq=1 gl=159 tbp=0x2a00 tbw=16 psm=0x13 tw=10 th=10 wms=0 wmt=0 region=0,0,0,0 size=1024x1024 bytes=4194304 fmt=0 paltex=0 pal=256 branch=plain hc=early_no_cache cache_rule=cache preload=2 force_temp=0 inval_pages=3 upload_blocks=40 updates=2 removed=0";
+		"GSTCSRCORIGIN: seq=1 gl=159 tbp=0x2a00 tbw=16 psm=0x13 tw=10 th=10 wms=0 wmt=0 region=0,0,0,0 size=1024x1024 bytes=4194304 fmt=0 paltex=0 pal=256 branch=plain hc=early_no_cache cache_rule=cache preload=2 force_temp=0 inval_pages=3 upload_blocks=40 updates=2 removed=0 site=none";
 	EXPECT_STREQ(buf, expected);
 	EXPECT_EQ(len, static_cast<int>(std::strlen(expected)));
 }
@@ -117,6 +140,20 @@ TEST(GSTextureCacheSourceOrigin, FormatWindowExact)
 	const int len = GSTCSourceOriginFormatWindow(buf, sizeof(buf), 120, 4, 3, 1, 50, 12, 2);
 	const char* expected =
 		"GSTCSRCORIGIN: window presents=120 tracked=4 created_ge1m=3 created_temp_ge1m=1 untracked_blocks=50 untracked_ge1m_blocks=12 preload=2";
+	EXPECT_STREQ(buf, expected);
+	EXPECT_EQ(len, static_cast<int>(std::strlen(expected)));
+}
+
+TEST(GSTextureCacheSourceOrigin, FormatRemovalsExact)
+{
+	u64 counts[static_cast<size_t>(GSTCRemoveSite::Count)] = {};
+	for (size_t i = 1; i < static_cast<size_t>(GSTCRemoveSite::Count); ++i)
+		counts[i] = static_cast<u64>(i);
+
+	char buf[512];
+	const int len = GSTCSourceOriginFormatRemovals(buf, sizeof(buf), "removed_ge1m", counts);
+	const char* expected =
+		"GSTCSRCORIGIN: removed_ge1m lookup_rt_extent=1 inval_rt_draw=2 inval_rt_half=3 inval_hash_or_nopartial=4 inval_rt_input=5 target_removed=6 aged=7 remove_all=8 unknown=9";
 	EXPECT_STREQ(buf, expected);
 	EXPECT_EQ(len, static_cast<int>(std::strlen(expected)));
 }
