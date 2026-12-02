@@ -183,6 +183,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/tests/ctest/core/GS/sw_texture_buffer_tests.cpp" \
   "$DIR/tests/ctest/core/GS/tc_fast_lookup_tests.cpp" \
   "$DIR/tests/ctest/core/GS/tc_block_id_tests.cpp" \
+  "$DIR/tests/ctest/core/GS/gs_device_pool_tests.cpp" \
   "$DIR/tests/ctest/core/GS/gif_fused_layout_tests.cpp" \
   -framework Foundation -framework Cocoa -framework IOKit \
   -o "$BUILD_DIR/core_test"

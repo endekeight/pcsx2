@@ -612,6 +612,10 @@ GSTexture* GSDevice::FetchSurface(GSTexture::Usage usage, int width, int height,
 
 	GSTexture* t = nullptr;
 	auto fallback = pool.end();
+#if GS_POOL_FALLBACK_STATS
+	bool via_fallback = false;
+	bool created = false;
+#endif
 
 	for (auto i = pool.begin(); i != pool.end(); ++i)
 	{
@@ -641,11 +645,56 @@ GSTexture* GSDevice::FetchSurface(GSTexture::Usage usage, int width, int height,
 		if (pool.size() >= (GSTexture::IsTexture(usage) ? MAX_POOLED_TEXTURES : MAX_POOLED_TARGETS) &&
 			fallback != pool.end())
 		{
+#if GS_POOL_SKIP_BUSY_FALLBACK || GS_POOL_FALLBACK_STATS
+			const bool is_texture = GSTexture::IsTexture(usage);
+#if GS_POOL_FALLBACK_STATS
+			const bool is_large_texture = is_texture && (*fallback)->GetMemUsage() >= GSPoolFallbackStats::kLargeBytes;
+			if (is_large_texture)
+				GSPoolFallbackStats::Global().OnFallbackReached();
+#endif
+			for (auto cand = fallback; cand != pool.end(); ++cand)
+			{
+				GSTexture* candidate = *cand;
+				if (candidate->GetUsage() != usage || candidate->GetFormat() != format ||
+					candidate->GetSize() != size || candidate->GetMipmapLevels() != levels ||
+					candidate->GetLastFrameUsed() != m_frame)
+				{
+					continue;
+				}
+
+				const bool busy = is_texture && IsTextureBusyForPoolReuse(candidate);
+#if GS_POOL_FALLBACK_STATS
+				if (is_large_texture && busy)
+					GSPoolFallbackStats::Global().OnFallbackBusy();
+#endif
+				if (GSPoolTakeFallback(GS_POOL_SKIP_BUSY_FALLBACK != 0, is_texture, busy))
+				{
+					t = candidate;
+					m_pool_memory_usage -= t->GetMemUsage();
+					pool.erase(cand);
+#if GS_POOL_FALLBACK_STATS
+					via_fallback = true;
+					if (is_large_texture && cand != fallback)
+						GSPoolFallbackStats::Global().OnFallbackSkipped();
+#endif
+					break;
+				}
+			}
+#if GS_POOL_FALLBACK_STATS
+			if (!t && is_large_texture)
+				GSPoolFallbackStats::Global().OnFallbackSkipped();
+#endif
+#else
 			t = *fallback;
 			m_pool_memory_usage -= t->GetMemUsage();
 			pool.erase(fallback);
+#endif
 		}
+#if GS_POOL_SKIP_BUSY_FALLBACK || GS_POOL_FALLBACK_STATS
+		if (!t)
+#else
 		else
+#endif
 		{
 			t = CreateSurface(usage, size.x, size.y, levels, format);
 			if (!t)
@@ -668,6 +717,9 @@ GSTexture* GSDevice::FetchSurface(GSTexture::Usage usage, int width, int height,
 				t->SetDebugName(TinyString::from_format("{} {}", TextureLabelString(label), id));
 			}
 #endif
+#if GS_POOL_FALLBACK_STATS
+			created = true;
+#endif
 		}
 	}
 
@@ -686,6 +738,11 @@ GSTexture* GSDevice::FetchSurface(GSTexture::Usage usage, int width, int height,
 			InvalidateRenderTarget(t);
 	}
 
+#if GS_POOL_FALLBACK_STATS
+	if (GSTexture::IsTexture(usage))
+		GSPoolFallbackStats::Global().OnFetch(t, t->GetMemUsage(), via_fallback, created);
+#endif
+
 	return t;
 }
 
@@ -693,6 +750,10 @@ void GSDevice::Recycle(GSTexture* t)
 {
 	if (!t)
 		return;
+
+#if GS_POOL_FALLBACK_STATS
+	GSPoolFallbackStats::Global().OnRecycle(t);
+#endif
 
 	t->SetLastFrameUsed(m_frame);
 	
@@ -730,6 +791,11 @@ bool GSDevice::UsesLowerLeftOrigin() const
 void GSDevice::AgePool()
 {
 	m_frame++;
+
+#if GS_POOL_FALLBACK_STATS
+	for (const std::string& line : GSPoolFallbackStats::Global().OnFrame(m_pool[0].size(), m_pool_memory_usage))
+		Console.WriteLn(line);
+#endif
 
 	// Toss out textures when they're not too-recently used.
 	for (u32 pool_idx = 0; pool_idx < m_pool.size(); pool_idx++)

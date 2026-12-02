@@ -7,6 +7,7 @@
 #include "common/WindowInfo.h"
 #include "GS/GS.h"
 #include "GS/Renderers/Common/GSFastList.h"
+#include "GS/Renderers/Common/GSDevicePool.h"
 #include "GS/Renderers/Common/GSShaderEnums.h"
 #include "GS/Renderers/Common/GSTexture.h"
 #include "GS/Renderers/Common/GSVertex.h"
@@ -1769,6 +1770,28 @@ public:
 	// Index is computed as ((((A * 3 + B) * 3) + C) * 3) + D. A, B, C, D taken from ALPHA register.
 	__ri static HWBlend GetBlend(u32 index) { return m_blendMap[index]; }
 	__ri static u16 GetBlendFlags(u32 index) { return m_blendMap[index].flags; }
+
+#if GS_POOL_SKIP_BUSY_FALLBACK || GS_POOL_FALLBACK_STATS
+public:
+	// Whether queued GPU work may still read this pooled texture. With no query registered the
+	// answer is no, which keeps upstream's pool behaviour; a renderer may register a query
+	// answered from its own tracking.
+	using PoolBusyQuery = bool (*)(GSTexture* tex);
+	void SetPoolBusyQuery(PoolBusyQuery query) { m_pool_busy_query = query; }
+	bool IsTextureBusyForPoolReuse(GSTexture* tex) const { return m_pool_busy_query && m_pool_busy_query(tex); }
+	void OnPoolTextureWait(GSTexture* tex, double ms)
+	{
+#if GS_POOL_FALLBACK_STATS
+		GSPoolFallbackStats::Global().OnWait(tex, ms);
+#else
+		(void)tex;
+		(void)ms;
+#endif
+	}
+
+private:
+	PoolBusyQuery m_pool_busy_query = nullptr;
+#endif
 };
 
 template <>
