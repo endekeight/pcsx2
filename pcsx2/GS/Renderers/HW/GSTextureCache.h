@@ -413,7 +413,7 @@ public:
 		GSTCKeepSource::PageBits m_drawn_pages;
 #endif
 #if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
-		u32 m_keep_draw_visit = 0;
+		u64 m_keep_draw_visit = 0;
 #endif
 
 	public:
@@ -528,7 +528,7 @@ public:
 
 protected:
 #if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
-	u32 m_keep_draw_serial = 0;
+	u64 m_keep_draw_serial = 0;
 #endif
 #if GS_TC_KEEP_SOURCE_STATS
 	struct KeepSourceStats

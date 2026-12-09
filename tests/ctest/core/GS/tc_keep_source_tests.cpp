@@ -144,6 +144,80 @@ TEST(TCKeepSource, DrawDecisionTekken)
 	EXPECT_FALSE(AnyPageDrawn(drawn, [&](auto&& fn) { read.pageLooperForRect(low).loopPagesWithBreak(fn); }));
 }
 
+TEST(TCKeepSource, AnyPageUploadedFindsUploadedPage)
+{
+	GSLocalMemory memory;
+	u32 valid[kPageCount] = {};
+	valid[0xe0] = 1;
+	const GSOffset read(GSLocalMemory::m_psm[PSMT4HL].info, 0, 10, PSMT4HL);
+	const GSVector2i& p = GSLocalMemory::m_psm[PSMT4HL].pgs;
+	// These rectangles cover pages 0xe0 and 0, respectively.
+	const GSVector4i hit(4 * p.x, 22 * p.y, 5 * p.x, 23 * p.y);
+	const GSVector4i miss(0, 0, p.x, p.y);
+	EXPECT_TRUE(AnyPageUploaded(valid, [&](auto&& fn) { read.pageLooperForRect(hit).loopPagesWithBreak(fn); }));
+	EXPECT_FALSE(AnyPageUploaded(valid, [&](auto&& fn) { read.pageLooperForRect(miss).loopPagesWithBreak(fn); }));
+}
+
+TEST(TCKeepSource, AnyPageDrawnFalseWhenNothingRecorded)
+{
+	GSLocalMemory memory;
+	PageBits drawn;
+	drawn.words[0] = 1;
+	const GSOffset read(GSLocalMemory::m_psm[PSMT4HL].info, 0, 10, PSMT4HL);
+	const GSVector2i& p = GSLocalMemory::m_psm[PSMT4HL].pgs;
+	const GSVector4i rect(0, 0, p.x, p.y); // Page 0.
+	EXPECT_FALSE(AnyPageDrawn(drawn, [&](auto&& fn) { read.pageLooperForRect(rect).loopPagesWithBreak(fn); }));
+}
+
+TEST(TCKeepSource, RemoveOnReadRules)
+{
+	GSLocalMemory memory;
+	const GSOffset read(GSLocalMemory::m_psm[PSMT4HL].info, 0, 10, PSMT4HL);
+	const GSVector2i& p = GSLocalMemory::m_psm[PSMT4HL].pgs;
+	// These rectangles cover pages 0xe0 and 0, respectively.
+	const GSVector4i hit(4 * p.x, 22 * p.y, 5 * p.x, 23 * p.y);
+	const GSVector4i miss(0, 0, p.x, p.y);
+	auto hit_loop = [&](auto&& fn) { read.pageLooperForRect(hit).loopPagesWithBreak(fn); };
+	auto miss_loop = [&](auto&& fn) { read.pageLooperForRect(miss).loopPagesWithBreak(fn); };
+	PageBits drawn;
+	EXPECT_FALSE(RemoveOnRead(drawn, 0, false, hit_loop));
+	drawn.Set(0xe0);
+	EXPECT_TRUE(RemoveOnRead(drawn, 0, false, hit_loop));
+	EXPECT_FALSE(RemoveOnRead(drawn, read.bw(), true, hit_loop));
+	EXPECT_TRUE(RemoveOnRead(drawn, read.bw(), false, hit_loop));
+	EXPECT_FALSE(RemoveOnRead(drawn, read.bw(), false, miss_loop));
+}
+
+TEST(TCKeepSource, DrawThenReadSequence)
+{
+	GSLocalMemory memory;
+	u32 valid[kPageCount] = {};
+	for (u32 block = 0xc4; block <= 0x1275; block++)
+		valid[block >> 5] |= 1u << (block & 31);
+	const GSOffset draw(GSLocalMemory::m_psm[PSMZ16S].info, 0x1a40, 10, PSMZ16S);
+	const GSVector2i& dp = GSLocalMemory::m_psm[PSMZ16S].pgs;
+	// Pages 0xd2..0xd8 and 0xdc..0xe2.
+	const GSVector4i draw_rect(0, 0, 7 * dp.x, 2 * dp.y);
+	auto draw_loop = [&](auto&& fn) { draw.pageLooperForRect(draw_rect).loopPagesWithBreak(fn); };
+	const KeepCandidate candidate = {false, false, false, 0, 1, 10, 10};
+	const bool eligible = KeepCandidateAllowed(candidate) && !AnyPageUploaded(valid, draw_loop);
+	ASSERT_TRUE(eligible);
+	EXPECT_FALSE(RemoveOnDraw(true, eligible));
+	PageBits drawn;
+	RecordPages(drawn, [&](auto&& fn) { draw.pageLooperForRect(draw_rect).loopPages(fn); });
+	const GSOffset read(GSLocalMemory::m_psm[PSMT4HL].info, 0, 10, PSMT4HL);
+	const GSVector2i& p = GSLocalMemory::m_psm[PSMT4HL].pgs;
+	// Read A covers pages 0..99; read B covers page 0xe0.
+	const GSVector4i read_a(0, 0, 10 * p.x, 10 * p.y);
+	const GSVector4i read_b(4 * p.x, 22 * p.y, 5 * p.x, 23 * p.y);
+	EXPECT_FALSE(RemoveOnRead(drawn, read.bw(), read_a.rempty(), [&](auto&& fn) { read.pageLooperForRect(read_a).loopPagesWithBreak(fn); }));
+	EXPECT_TRUE(RemoveOnRead(drawn, read.bw(), read_b.rempty(), [&](auto&& fn) { read.pageLooperForRect(read_b).loopPagesWithBreak(fn); }));
+	// This separate draw covers uploaded page 0xa.
+	const GSVector4i uploaded(0, p.y, p.x, 2 * p.y);
+	EXPECT_TRUE(AnyPageUploaded(valid, [&](auto&& fn) { read.pageLooperForRect(uploaded).loopPagesWithBreak(fn); }));
+	EXPECT_TRUE(RemoveOnDraw(true, false));
+}
+
 TEST(TCKeepSource, PageLooperCoversBlockUploads)
 {
 	GSLocalMemory memory;

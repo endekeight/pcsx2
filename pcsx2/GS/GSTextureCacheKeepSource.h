@@ -78,6 +78,17 @@ namespace GSTCKeepSource
 		return hit;
 	}
 
+	// Read-side rule: a kept source is removed before a lookup returns it when the read may touch a drawn page.
+	template <typename LoopPagesWithBreak>
+	inline bool RemoveOnRead(const PageBits& drawn, u32 read_bw, bool read_rect_empty, const LoopPagesWithBreak& loop)
+	{
+		if (!drawn.any)
+			return false;
+		if (read_bw == 0)
+			return true;
+		return !read_rect_empty && AnyPageDrawn(drawn, loop);
+	}
+
 	template <typename LoopPages>
 	inline void RecordPages(PageBits& drawn, const LoopPages& loop)
 	{

@@ -1388,10 +1388,7 @@ bool GSTextureCache::DrawTouchesUploadedPage(const Source* s, const GSOffset::Pa
 #if GS_TC_KEEP_UNTOUCHED_SOURCE
 bool GSTextureCache::KeptSourceReadsDrawn(Source* src, const GSOffset& offset, const GSVector4i& rect)
 {
-	if (offset.bw() == 0 && src->m_drawn_pages.any)
-		return true;
-	return !rect.rempty() && GSTCKeepSource::AnyPageDrawn(src->m_drawn_pages,
-								 [&](auto&& fn) { offset.pageLooperForRect(rect).loopPagesWithBreak(fn); });
+	return GSTCKeepSource::RemoveOnRead(src->m_drawn_pages, offset.bw(), rect.rempty(), [&](auto&& fn) { offset.pageLooperForRect(rect).loopPagesWithBreak(fn); });
 }
 #endif
 
@@ -5584,8 +5581,8 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 		/// rendering will dirty the copy
 #if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
 		const GSOffset::PageLooper keep_drawn_pages = off.pageLooperForRect(rect);
-		if (++m_keep_draw_serial == 0)
-			m_keep_draw_serial = 1;
+		// A 64-bit serial does not wrap in practice.
+		++m_keep_draw_serial;
 #endif
 		for (int pgs = 0; pgs < pages; pgs++)
 		{
