@@ -144,6 +144,24 @@ TEST(TCKeepSource, DrawDecisionTekken)
 	EXPECT_FALSE(AnyPageDrawn(drawn, [&](auto&& fn) { read.pageLooperForRect(low).loopPagesWithBreak(fn); }));
 }
 
+TEST(TCKeepSource, RecordPagesAccumulatesAcrossDraws)
+{
+	GSLocalMemory memory;
+	const GSVector2i& p = GSLocalMemory::m_psm[PSMZ16S].pgs;
+	// Each draw covers 7 by 2 pages. With stride 10, draw 1 covers 0xd2..0xd8 and 0xdc..0xe2;
+	// bp 0x2000 adds 0x100 pages, so draw 2 covers 0x1d2..0x1d8 and 0x1dc..0x1e2.
+	const GSVector4i draw_rect(0, 0, 7 * p.x, 2 * p.y);
+	const GSOffset draw1(GSLocalMemory::m_psm[PSMZ16S].info, 0x1a40, 10, PSMZ16S);
+	const GSOffset draw2(GSLocalMemory::m_psm[PSMZ16S].info, 0x2000, 10, PSMZ16S);
+	const GSOffset low(GSLocalMemory::m_psm[PSMZ16S].info, 0, 10, PSMZ16S);
+	PageBits drawn;
+	RecordPages(drawn, [&](auto&& fn) { draw1.pageLooperForRect(draw_rect).loopPages(fn); });
+	RecordPages(drawn, [&](auto&& fn) { draw2.pageLooperForRect(draw_rect).loopPages(fn); });
+	EXPECT_TRUE(RemoveOnRead(drawn, 10, false, [&](auto&& fn) { draw1.pageLooperForRect(draw_rect).loopPagesWithBreak(fn); }));
+	EXPECT_TRUE(RemoveOnRead(drawn, 10, false, [&](auto&& fn) { draw2.pageLooperForRect(draw_rect).loopPagesWithBreak(fn); }));
+	EXPECT_FALSE(RemoveOnRead(drawn, 10, false, [&](auto&& fn) { low.pageLooperForRect(draw_rect).loopPagesWithBreak(fn); }));
+}
+
 TEST(TCKeepSource, AnyPageUploadedFindsUploadedPage)
 {
 	GSLocalMemory memory;

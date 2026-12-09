@@ -5581,8 +5581,13 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 		/// rendering will dirty the copy
 #if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
 		const GSOffset::PageLooper keep_drawn_pages = off.pageLooperForRect(rect);
-		// A 64-bit serial does not wrap in practice.
-		++m_keep_draw_serial;
+		if (++m_keep_draw_serial == 0)
+		{
+			// Never reached in practice; reset every stamp so none can match the restarted serial.
+			for (Source* s : m_src.m_surfaces)
+				s->m_keep_draw_visit = 0;
+			m_keep_draw_serial = 1;
+		}
 #endif
 		for (int pgs = 0; pgs < pages; pgs++)
 		{
