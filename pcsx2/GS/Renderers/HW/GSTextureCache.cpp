@@ -1409,6 +1409,35 @@ void GSTextureCache::PrintKeepSourceStats()
 #endif
 	const auto& stats = m_keep_source_stats;
 	Console.WriteLnFmt("GSTCKEEP: presents=120 keep={} draw_removed={} draw_removed_t4h={} would_keep={} kept={} removed_on_read={} live_kept={} live_kept_1mib={} t4h_rej_repeating={} t4h_rej_hash={} t4h_rej_complete={} t4h_rej_mip={} t4h_rej_tbw0={} t4h_rej_bw0={} t4h_rej_uploaded={} t4h_eligible={}", GS_TC_KEEP_UNTOUCHED_SOURCE, stats.draw_removed, stats.draw_removed_t4h, stats.would_keep, stats.kept, stats.removed_on_read, live_kept, live_kept_1mib, stats.t4h_rej_repeating, stats.t4h_rej_hash, stats.t4h_rej_complete, stats.t4h_rej_mip, stats.t4h_rej_tbw0, stats.t4h_rej_bw0, stats.t4h_rej_uploaded, stats.t4h_eligible);
+	u32 live_src = 0, live_src_no_valid = 0, live_src_uploaded_empty = 0, t4h_rep = 0;
+	u32 t4h_rep_pages = 0, t4h_rep_min = GSTCKeepSource::kPageCount, t4h_rep_max = 0;
+	for (const Source* src : m_src.m_surfaces)
+	{
+		if (src->m_target)
+			continue;
+		live_src++;
+		if (!src->m_valid)
+		{
+			live_src_no_valid++;
+			continue;
+		}
+		if (!src->m_uploaded_pages.any)
+			live_src_uploaded_empty++;
+		if (src->m_repeating && (src->m_TEX0.PSM == PSMT4HL || src->m_TEX0.PSM == PSMT4HH))
+		{
+			t4h_rep++;
+			for (u32 page = 0; page < GSTCKeepSource::kPageCount; page++)
+			{
+				if (!src->m_uploaded_pages.Test(page))
+					continue;
+				t4h_rep_pages++;
+				t4h_rep_min = std::min(t4h_rep_min, page);
+				t4h_rep_max = std::max(t4h_rep_max, page);
+			}
+		}
+	}
+	Console.WriteLnFmt("GSTCKEEPUP: live_src={} no_valid={} uploaded_empty={} t4h_repeating={} t4h_uploaded_page_bits={} t4h_uploaded_min=0x{:x} t4h_uploaded_max=0x{:x}",
+		live_src, live_src_no_valid, live_src_uploaded_empty, t4h_rep, t4h_rep_pages, t4h_rep_min, t4h_rep_max);
 	const auto& d = stats.uploaded;
 	if (d.recorded)
 	{
