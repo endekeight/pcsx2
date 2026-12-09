@@ -1193,6 +1193,16 @@ GSTextureCache::Source* GSTextureCache::LookupDepthSource(const bool is_depth, c
 	GSTexture* const gpu_clut = (psm_s.pal > 0) ? g_gs_renderer->m_mem.m_clut.GetGPUTexture() : nullptr;
 	Source* src = FindSourceInMap(TEX0, TEXA, psm_s, clut, gpu_clut, GSVector2i(0, 0), region,
 		region.IsFixedTEX0(TEX0), m_src.m_map[TEX0.TBP0 >> 5], CLAMP, r);
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+	if (src && KeptSourceReadsDrawn(src, TEX0, r))
+	{
+		m_src.RemoveAt(src);
+		src = nullptr;
+#if GS_TC_KEEP_SOURCE_STATS
+		m_keep_source_stats.removed_on_read++;
+#endif
+	}
+#endif
 	if (src)
 	{
 		GL_CACHE("TC: src hit: (0x%x, %s)", TEX0.TBP0, GSUtil::GetPSMName(TEX0.PSM));
@@ -1367,6 +1377,40 @@ GSTextureCache::Source* GSTextureCache::LookupDepthSource(const bool is_depth, c
 	return src;
 }
 
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+bool GSTextureCache::KeptSourceReadsDrawn(Source* src, const GIFRegTEX0& TEX0, const GSVector4i& rect)
+{
+	if (src->m_drawn_ranges.count == 0 || rect.rempty())
+		return false;
+	const auto& info = GSLocalMemory::m_psm[TEX0.PSM].info;
+	const u32 start = info.bn(rect.x, rect.y, TEX0.TBP0, TEX0.TBW);
+	u32 end = info.bn(rect.z - 1, rect.w - 1, TEX0.TBP0, TEX0.TBW);
+	if (GSTCKeepSource::PageAlignedBegin(end) < GSTCKeepSource::PageAlignedBegin(start))
+		end += GSTCKeepSource::kBlockCount;
+	const GSTCKeepSource::BlockRange read = GSTCKeepSource::PageRange(start, end);
+	return GSTCKeepSource::Intersects(src->m_drawn_ranges, read.begin, read.end);
+}
+#endif
+
+#if GS_TC_KEEP_SOURCE_STATS
+void GSTextureCache::PrintKeepSourceStats()
+{
+	u32 live_kept = 0;
+	u32 live_kept_1mib = 0;
+	for (const Source* src : m_src.m_surfaces)
+	{
+		if (src->m_drawn_ranges.count == 0)
+			continue;
+		live_kept++;
+		if (src->m_texture && src->m_texture->GetMemUsage() >= 1048576)
+			live_kept_1mib++;
+	}
+	Console.WriteLnFmt("GSTCKEEP: presents=120 kept={} removed_on_read={} overflow_removed={} live_kept={} live_kept_1mib={}",
+		m_keep_source_stats.kept, m_keep_source_stats.removed_on_read, m_keep_source_stats.overflow_removed, live_kept, live_kept_1mib);
+	m_keep_source_stats = {};
+}
+#endif
+
 GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, const GIFRegCLAMP& CLAMP, const GSVector4i& r, const GSVector2i* lod, const bool possible_shuffle, const bool linear, const GIFRegFRAME& frame, bool req_color, bool req_alpha)
 {
 	GL_CACHE("TC: Lookup Source <%d,%d => %d,%d> (0x%x, %s, BW: %u, CBP: 0x%x, TW: %d, TH: %d)", r.x, r.y, r.z, r.w, TEX0.TBP0, GSUtil::GetPSMName(TEX0.PSM), TEX0.TBW, TEX0.CBP, 1 << TEX0.TW, 1 << TEX0.TH);
@@ -1409,6 +1453,17 @@ GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const 
 	}
 	if (!src)
 		src = FindSourceInMap(TEX0, TEXA, psm_s, clut, gpu_clut, compare_lod, region, is_fixed_tex0, m_src.m_map[lookup_page], CLAMP, r);
+
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+	if (src && KeptSourceReadsDrawn(src, TEX0, r))
+	{
+		m_src.RemoveAt(src);
+		src = nullptr;
+#if GS_TC_KEEP_SOURCE_STATS
+		m_keep_source_stats.removed_on_read++;
+#endif
+	}
+#endif
 
 	if (src && src->m_from_target && GSConfig.UserHacks_TextureInsideRt >= GSTextureInRtMode::MergeTargets && GSLocalMemory::GetUnwrappedEndBlockAddress(TEX0.TBP0, TEX0.TBW, TEX0.PSM, r) > src->m_from_target->m_end_block)
 	{
@@ -5543,6 +5598,24 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 				if ((GSUtil::HasSharedBits(psm, s->m_TEX0.PSM) && (end_bp > s->m_TEX0.TBP0 && start_bp < s->UnwrappedEndBlock()) && !s->m_target) ||
 					(GSUtil::HasSharedBits(bp, psm, s->m_from_target_TEX0.TBP0, s->m_TEX0.PSM) && s->m_target))
 				{
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+					const GSTCKeepSource::BlockRange drawn = GSTCKeepSource::PageRange(start_bp, end_bp);
+					if (!s->m_target && !s->m_repeating && !s->m_from_hash_cache && s->m_complete_layers == 0 &&
+						s->m_texture && s->m_texture->GetMipmapLevels() == 1 &&
+						GSTCKeepSource::KeepOnDraw(true, s->m_valid.get(), drawn.begin, drawn.end))
+					{
+						if (GSTCKeepSource::AddAndMerge(s->m_drawn_ranges, drawn.begin, drawn.end))
+						{
+#if GS_TC_KEEP_SOURCE_STATS
+							m_keep_source_stats.kept++;
+#endif
+							continue;
+						}
+#if GS_TC_KEEP_SOURCE_STATS
+						m_keep_source_stats.overflow_removed++;
+#endif
+					}
+#endif
 					m_src.RemoveAt(s);
 				}
 			}

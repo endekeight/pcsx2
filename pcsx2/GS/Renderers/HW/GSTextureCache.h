@@ -22,6 +22,19 @@ class GSHwHack;
 #define GS_TC_LOOKUP_STATS 0
 #endif
 
+#ifndef GS_TC_KEEP_UNTOUCHED_SOURCE
+#define GS_TC_KEEP_UNTOUCHED_SOURCE 0
+#endif
+#ifndef GS_TC_KEEP_SOURCE_STATS
+#define GS_TC_KEEP_SOURCE_STATS 0
+#endif
+#if GS_TC_KEEP_SOURCE_STATS && !GS_TC_KEEP_UNTOUCHED_SOURCE
+#error GS_TC_KEEP_SOURCE_STATS requires GS_TC_KEEP_UNTOUCHED_SOURCE
+#endif
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+#include "GS/GSTextureCacheKeepSource.h"
+#endif
+
 // Count-only texture-cache hashing for the GSTCHASH line.
 #ifndef GS_TC_HASH_STATS
 #define GS_TC_HASH_STATS 0
@@ -398,6 +411,9 @@ public:
 		// Deliberately not initialized to save cycles.
 		std::array<u16, GS_MAX_PAGES> m_erase_it;
 		GSOffset::PageLooper m_pages;
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+		GSTCKeepSource::DrawnRanges m_drawn_ranges;
+#endif
 
 	public:
 		Source(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA);
@@ -510,6 +526,14 @@ public:
 	};
 
 protected:
+#if GS_TC_KEEP_SOURCE_STATS
+	struct KeepSourceStats
+	{
+		u64 kept = 0;
+		u64 removed_on_read = 0;
+		u64 overflow_removed = 0;
+	} m_keep_source_stats;
+#endif
 	PaletteMap m_palette_map;
 	SourceMap m_src;
 	u64 m_source_memory_usage = 0;
@@ -591,6 +615,9 @@ protected:
 public:
 	GSTextureCache();
 	~GSTextureCache();
+#if GS_TC_KEEP_SOURCE_STATS
+	void PrintKeepSourceStats();
+#endif
 
 	__fi u64 GetHashCacheMemoryUsage() const { return m_hash_cache_memory_usage; }
 	__fi u64 GetHashCacheReplacementMemoryUsage() const { return m_hash_cache_replacement_memory_usage; }
@@ -621,6 +648,9 @@ public:
 	void CombineAlignedInsideTargets(Target* target, GSTextureCache::Source* src = nullptr);
 
 private:
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+	bool KeptSourceReadsDrawn(Source* src, const GIFRegTEX0& TEX0, const GSVector4i& rect);
+#endif
 	Target* ProcessTargetAfterLookup(RescaleHelper& rescaler, Target* dst, GIFRegTEX0 TEX0, const GSVector2i& size, int type,
 		bool used, u32 fbmask, bool is_frame, bool preload, bool preserve_rgb = true, bool preserve_alpha = true,
 		const GSVector4i draw_rc = GSVector4i::zero(), bool is_shuffle = false, bool possible_clear = false,
