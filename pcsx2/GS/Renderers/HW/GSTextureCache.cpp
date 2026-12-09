@@ -1194,7 +1194,8 @@ GSTextureCache::Source* GSTextureCache::LookupDepthSource(const bool is_depth, c
 	Source* src = FindSourceInMap(TEX0, TEXA, psm_s, clut, gpu_clut, GSVector2i(0, 0), region,
 		region.IsFixedTEX0(TEX0), m_src.m_map[TEX0.TBP0 >> 5], CLAMP, r);
 #if GS_TC_KEEP_UNTOUCHED_SOURCE
-	if (src && KeptSourceReadsDrawn(src, TEX0, r))
+	const GSOffset keep_offset(psm_s.info, TEX0.TBP0, TEX0.TBW, TEX0.PSM);
+	if (src && KeptSourceReadsDrawn(src, keep_offset, r))
 	{
 		m_src.RemoveAt(src);
 		src = nullptr;
@@ -1377,18 +1378,37 @@ GSTextureCache::Source* GSTextureCache::LookupDepthSource(const bool is_depth, c
 	return src;
 }
 
-#if GS_TC_KEEP_UNTOUCHED_SOURCE
-bool GSTextureCache::KeptSourceReadsDrawn(Source* src, const GIFRegTEX0& TEX0, const GSVector4i& rect)
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+bool GSTextureCache::DrawTouchesUploadedPage(const Source* s, const GSOffset::PageLooper& drawn_pages)
 {
-	if (src->m_drawn_ranges.count == 0 || rect.rempty())
+	bool hit = false;
+	drawn_pages.loopPagesWithBreak([s, &hit](u32 page) {
+		if (GSTCKeepSource::PageUploaded(s->m_valid.get(), page))
+		{
+			hit = true;
+			return false;
+		}
+		return true;
+	});
+	return hit;
+}
+#endif
+
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+bool GSTextureCache::KeptSourceReadsDrawn(Source* src, const GSOffset& offset, const GSVector4i& rect)
+{
+	if (!src->m_drawn_pages.any || rect.rempty())
 		return false;
-	const auto& info = GSLocalMemory::m_psm[TEX0.PSM].info;
-	const u32 start = info.bn(rect.x, rect.y, TEX0.TBP0, TEX0.TBW);
-	u32 end = info.bn(rect.z - 1, rect.w - 1, TEX0.TBP0, TEX0.TBW);
-	if (GSTCKeepSource::PageAlignedBegin(end) < GSTCKeepSource::PageAlignedBegin(start))
-		end += GSTCKeepSource::kBlockCount;
-	const GSTCKeepSource::BlockRange read = GSTCKeepSource::PageRange(start, end);
-	return GSTCKeepSource::Intersects(src->m_drawn_ranges, read.begin, read.end);
+	bool hit = false;
+	offset.pageLooperForRect(rect).loopPagesWithBreak([src, &hit](u32 page) {
+		if (src->m_drawn_pages.Test(page))
+		{
+			hit = true;
+			return false;
+		}
+		return true;
+	});
+	return hit;
 }
 #endif
 
@@ -1397,16 +1417,17 @@ void GSTextureCache::PrintKeepSourceStats()
 {
 	u32 live_kept = 0;
 	u32 live_kept_1mib = 0;
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
 	for (const Source* src : m_src.m_surfaces)
 	{
-		if (src->m_drawn_ranges.count == 0)
+		if (!src->m_drawn_pages.any)
 			continue;
 		live_kept++;
 		if (src->m_texture && src->m_texture->GetMemUsage() >= 1048576)
 			live_kept_1mib++;
 	}
-	Console.WriteLnFmt("GSTCKEEP: presents=120 kept={} removed_on_read={} overflow_removed={} live_kept={} live_kept_1mib={}",
-		m_keep_source_stats.kept, m_keep_source_stats.removed_on_read, m_keep_source_stats.overflow_removed, live_kept, live_kept_1mib);
+#endif
+	Console.WriteLnFmt("GSTCKEEP: presents=120 keep={} draw_removed={} draw_removed_t4h={} would_keep={} kept={} removed_on_read={} live_kept={} live_kept_1mib={}", GS_TC_KEEP_UNTOUCHED_SOURCE, m_keep_source_stats.draw_removed, m_keep_source_stats.draw_removed_t4h, m_keep_source_stats.would_keep, m_keep_source_stats.kept, m_keep_source_stats.removed_on_read, live_kept, live_kept_1mib);
 	m_keep_source_stats = {};
 }
 #endif
@@ -1455,7 +1476,8 @@ GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const 
 		src = FindSourceInMap(TEX0, TEXA, psm_s, clut, gpu_clut, compare_lod, region, is_fixed_tex0, m_src.m_map[lookup_page], CLAMP, r);
 
 #if GS_TC_KEEP_UNTOUCHED_SOURCE
-	if (src && KeptSourceReadsDrawn(src, TEX0, r))
+	const GSOffset keep_offset(psm_s.info, TEX0.TBP0, TEX0.TBW, TEX0.PSM);
+	if (src && KeptSourceReadsDrawn(src, keep_offset, r))
 	{
 		m_src.RemoveAt(src);
 		src = nullptr;
@@ -5577,6 +5599,9 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 		const int pages = (end_bp + ((1<<5)-1) - start_bp) >> 5;
 		// Remove Source that have same BP as the render target (color&dss)
 		/// rendering will dirty the copy
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+		const GSOffset::PageLooper keep_drawn_pages = off.pageLooperForRect(rect);
+#endif
 		for (int pgs = 0; pgs < pages; pgs++)
 		{
 #if GS_TC_LOOKUP_STATS
@@ -5598,22 +5623,31 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 				if ((GSUtil::HasSharedBits(psm, s->m_TEX0.PSM) && (end_bp > s->m_TEX0.TBP0 && start_bp < s->UnwrappedEndBlock()) && !s->m_target) ||
 					(GSUtil::HasSharedBits(bp, psm, s->m_from_target_TEX0.TBP0, s->m_TEX0.PSM) && s->m_target))
 				{
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+					const bool keep_eligible = !s->m_target && !s->m_repeating && !s->m_from_hash_cache &&
+					                           s->m_complete_layers == 0 && s->m_texture && s->m_texture->GetMipmapLevels() == 1 &&
+					                           !DrawTouchesUploadedPage(s, keep_drawn_pages);
+#endif
+#if GS_TC_KEEP_SOURCE_STATS
+					if (keep_eligible)
+						m_keep_source_stats.would_keep++;
+#endif
 #if GS_TC_KEEP_UNTOUCHED_SOURCE
-					const GSTCKeepSource::BlockRange drawn = GSTCKeepSource::PageRange(start_bp, end_bp);
-					if (!s->m_target && !s->m_repeating && !s->m_from_hash_cache && s->m_complete_layers == 0 &&
-						s->m_texture && s->m_texture->GetMipmapLevels() == 1 &&
-						GSTCKeepSource::KeepOnDraw(true, s->m_valid.get(), drawn.begin, drawn.end))
+					if (keep_eligible)
 					{
-						if (GSTCKeepSource::AddAndMerge(s->m_drawn_ranges, drawn.begin, drawn.end))
-						{
+						keep_drawn_pages.loopPages([s](u32 page) { s->m_drawn_pages.Set(page); });
 #if GS_TC_KEEP_SOURCE_STATS
-							m_keep_source_stats.kept++;
+						m_keep_source_stats.kept++;
 #endif
-							continue;
-						}
+						continue;
+					}
+#endif
 #if GS_TC_KEEP_SOURCE_STATS
-						m_keep_source_stats.overflow_removed++;
-#endif
+					if (!s->m_target)
+					{
+						m_keep_source_stats.draw_removed++;
+						if (s->m_TEX0.PSM == PSMT4HL || s->m_TEX0.PSM == PSMT4HH)
+							m_keep_source_stats.draw_removed_t4h++;
 					}
 #endif
 					m_src.RemoveAt(s);

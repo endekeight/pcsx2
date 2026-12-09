@@ -28,11 +28,9 @@ class GSHwHack;
 #ifndef GS_TC_KEEP_SOURCE_STATS
 #define GS_TC_KEEP_SOURCE_STATS 0
 #endif
-#if GS_TC_KEEP_SOURCE_STATS && !GS_TC_KEEP_UNTOUCHED_SOURCE
-#error GS_TC_KEEP_SOURCE_STATS requires GS_TC_KEEP_UNTOUCHED_SOURCE
-#endif
-#if GS_TC_KEEP_UNTOUCHED_SOURCE
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
 #include "GS/GSTextureCacheKeepSource.h"
+static_assert(GSTCKeepSource::kPageCount == GS_MAX_PAGES);
 #endif
 
 // Count-only texture-cache hashing for the GSTCHASH line.
@@ -412,7 +410,7 @@ public:
 		std::array<u16, GS_MAX_PAGES> m_erase_it;
 		GSOffset::PageLooper m_pages;
 #if GS_TC_KEEP_UNTOUCHED_SOURCE
-		GSTCKeepSource::DrawnRanges m_drawn_ranges;
+		GSTCKeepSource::PageBits m_drawn_pages;
 #endif
 
 	public:
@@ -529,9 +527,11 @@ protected:
 #if GS_TC_KEEP_SOURCE_STATS
 	struct KeepSourceStats
 	{
+		u64 draw_removed = 0;
+		u64 draw_removed_t4h = 0;
+		u64 would_keep = 0;
 		u64 kept = 0;
 		u64 removed_on_read = 0;
-		u64 overflow_removed = 0;
 	} m_keep_source_stats;
 #endif
 	PaletteMap m_palette_map;
@@ -648,8 +648,11 @@ public:
 	void CombineAlignedInsideTargets(Target* target, GSTextureCache::Source* src = nullptr);
 
 private:
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+	static bool DrawTouchesUploadedPage(const Source* s, const GSOffset::PageLooper& drawn_pages);
+#endif
 #if GS_TC_KEEP_UNTOUCHED_SOURCE
-	bool KeptSourceReadsDrawn(Source* src, const GIFRegTEX0& TEX0, const GSVector4i& rect);
+	bool KeptSourceReadsDrawn(Source* src, const GSOffset& offset, const GSVector4i& rect);
 #endif
 	Target* ProcessTargetAfterLookup(RescaleHelper& rescaler, Target* dst, GIFRegTEX0 TEX0, const GSVector2i& size, int type,
 		bool used, u32 fbmask, bool is_frame, bool preload, bool preserve_rgb = true, bool preserve_alpha = true,
