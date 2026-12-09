@@ -412,6 +412,9 @@ public:
 #if GS_TC_KEEP_UNTOUCHED_SOURCE
 		GSTCKeepSource::PageBits m_drawn_pages;
 #endif
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+		u32 m_keep_draw_visit = 0;
+#endif
 
 	public:
 		Source(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA);
@@ -524,6 +527,9 @@ public:
 	};
 
 protected:
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+	u32 m_keep_draw_serial = 0;
+#endif
 #if GS_TC_KEEP_SOURCE_STATS
 	struct KeepSourceStats
 	{

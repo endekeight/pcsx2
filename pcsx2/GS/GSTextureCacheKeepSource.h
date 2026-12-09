@@ -36,4 +36,56 @@ namespace GSTCKeepSource
 	{
 		return !valid || valid[page % kPageCount] != 0;
 	}
+
+	struct KeepCandidate
+	{
+		bool target;
+		bool repeating;
+		bool from_hash_cache;
+		u32 complete_layers;
+		u32 mipmap_levels;
+		u32 source_tbw;
+		u32 draw_bw;
+	};
+
+	inline bool KeepCandidateAllowed(const KeepCandidate& c)
+	{
+		return !c.target && !c.repeating && !c.from_hash_cache && c.complete_layers == 0 && c.mipmap_levels == 1 &&
+		       c.source_tbw != 0 && c.draw_bw != 0;
+	}
+
+	template <typename LoopPagesWithBreak>
+	inline bool AnyPageUploaded(const u32* valid, const LoopPagesWithBreak& loop)
+	{
+		bool hit = false;
+		loop([&](u32 page) {
+			hit = PageUploaded(valid, page);
+			return !hit;
+		});
+		return hit;
+	}
+
+	template <typename LoopPagesWithBreak>
+	inline bool AnyPageDrawn(const PageBits& drawn, const LoopPagesWithBreak& loop)
+	{
+		if (!drawn.any)
+			return false;
+		bool hit = false;
+		loop([&](u32 page) {
+			hit = drawn.Test(page);
+			return !hit;
+		});
+		return hit;
+	}
+
+	template <typename LoopPages>
+	inline void RecordPages(PageBits& drawn, const LoopPages& loop)
+	{
+		loop([&](u32 page) { drawn.Set(page); });
+	}
+
+	inline bool RemoveOnDraw(bool keep_enabled, bool eligible)
+	{
+		return !keep_enabled || !eligible;
+	}
 } // namespace GSTCKeepSource

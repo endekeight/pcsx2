@@ -1381,34 +1381,17 @@ GSTextureCache::Source* GSTextureCache::LookupDepthSource(const bool is_depth, c
 #if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
 bool GSTextureCache::DrawTouchesUploadedPage(const Source* s, const GSOffset::PageLooper& drawn_pages)
 {
-	bool hit = false;
-	drawn_pages.loopPagesWithBreak([s, &hit](u32 page) {
-		if (GSTCKeepSource::PageUploaded(s->m_valid.get(), page))
-		{
-			hit = true;
-			return false;
-		}
-		return true;
-	});
-	return hit;
+	return GSTCKeepSource::AnyPageUploaded(s->m_valid.get(), [&](auto&& fn) { drawn_pages.loopPagesWithBreak(fn); });
 }
 #endif
 
 #if GS_TC_KEEP_UNTOUCHED_SOURCE
 bool GSTextureCache::KeptSourceReadsDrawn(Source* src, const GSOffset& offset, const GSVector4i& rect)
 {
-	if (!src->m_drawn_pages.any || rect.rempty())
-		return false;
-	bool hit = false;
-	offset.pageLooperForRect(rect).loopPagesWithBreak([src, &hit](u32 page) {
-		if (src->m_drawn_pages.Test(page))
-		{
-			hit = true;
-			return false;
-		}
+	if (offset.bw() == 0 && src->m_drawn_pages.any)
 		return true;
-	});
-	return hit;
+	return !rect.rempty() && GSTCKeepSource::AnyPageDrawn(src->m_drawn_pages,
+								 [&](auto&& fn) { offset.pageLooperForRect(rect).loopPagesWithBreak(fn); });
 }
 #endif
 
@@ -5601,6 +5584,8 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 		/// rendering will dirty the copy
 #if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
 		const GSOffset::PageLooper keep_drawn_pages = off.pageLooperForRect(rect);
+		if (++m_keep_draw_serial == 0)
+			m_keep_draw_serial = 1;
 #endif
 		for (int pgs = 0; pgs < pages; pgs++)
 		{
@@ -5624,18 +5609,22 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 					(GSUtil::HasSharedBits(bp, psm, s->m_from_target_TEX0.TBP0, s->m_TEX0.PSM) && s->m_target))
 				{
 #if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
-					const bool keep_eligible = !s->m_target && !s->m_repeating && !s->m_from_hash_cache &&
-					                           s->m_complete_layers == 0 && s->m_texture && s->m_texture->GetMipmapLevels() == 1 &&
-					                           !DrawTouchesUploadedPage(s, keep_drawn_pages);
+					if (s->m_keep_draw_visit == m_keep_draw_serial)
+						continue;
+					s->m_keep_draw_visit = m_keep_draw_serial;
+					const GSTCKeepSource::KeepCandidate candidate = {s->m_target, s->m_repeating, s->m_from_hash_cache != nullptr,
+						s->m_complete_layers, s->m_texture ? static_cast<u32>(s->m_texture->GetMipmapLevels()) : 0u,
+						static_cast<u32>(s->m_TEX0.TBW), off.bw()};
+					const bool keep_eligible = GSTCKeepSource::KeepCandidateAllowed(candidate) && !DrawTouchesUploadedPage(s, keep_drawn_pages);
 #endif
 #if GS_TC_KEEP_SOURCE_STATS
 					if (keep_eligible)
 						m_keep_source_stats.would_keep++;
 #endif
 #if GS_TC_KEEP_UNTOUCHED_SOURCE
-					if (keep_eligible)
+					if (!GSTCKeepSource::RemoveOnDraw(GS_TC_KEEP_UNTOUCHED_SOURCE, keep_eligible))
 					{
-						keep_drawn_pages.loopPages([s](u32 page) { s->m_drawn_pages.Set(page); });
+						GSTCKeepSource::RecordPages(s->m_drawn_pages, [&](auto&& fn) { keep_drawn_pages.loopPages(fn); });
 #if GS_TC_KEEP_SOURCE_STATS
 						m_keep_source_stats.kept++;
 #endif
