@@ -93,7 +93,7 @@ TEST(TCKeepSource, CandidateExclusions)
 	EXPECT_FALSE(KeepCandidateAllowed(c));
 	c = plain;
 	c.repeating = true;
-	EXPECT_FALSE(KeepCandidateAllowed(c));
+	EXPECT_TRUE(KeepCandidateAllowed(c));
 	c = plain;
 	c.from_hash_cache = true;
 	EXPECT_FALSE(KeepCandidateAllowed(c));
@@ -142,6 +142,33 @@ TEST(TCKeepSource, DrawDecisionTekken)
 	// Ten pages per row for ten rows gives pages 0..99, below page 0xd2.
 	const GSVector4i low(0, 0, 10 * rp.x, 10 * rp.y);
 	EXPECT_FALSE(AnyPageDrawn(drawn, [&](auto&& fn) { read.pageLooperForRect(low).loopPagesWithBreak(fn); }));
+}
+
+TEST(TCKeepSource, RepeatingUploadRecordsMemoryPages)
+{
+	GSLocalMemory memory;
+	const GSOffset off(GSLocalMemory::m_psm[PSMT4HL].info, 0, 10, PSMT4HL);
+	const GSOffset draw(GSLocalMemory::m_psm[PSMZ16S].info, 0x1a40, 10, PSMZ16S);
+	const GSVector2i& bs = GSLocalMemory::m_psm[PSMT4HL].bs;
+	const GSVector2i& p = GSLocalMemory::m_psm[PSMT4HL].pgs;
+	const GSVector2i& dp = GSLocalMemory::m_psm[PSMZ16S].pgs;
+	const GSVector4i draw_rect(0, 0, 7 * dp.x, 2 * dp.y);
+	auto draw_loop = [&](auto&& fn) { draw.pageLooperForRect(draw_rect).loopPagesWithBreak(fn); };
+	auto check = [&](const GSVector4i& rect, bool hit) {
+		PageBits uploaded, visited;
+		GSOffset::BNHelper bn = off.bnMulti(rect.left, rect.top);
+		for (int y = rect.top; y < rect.bottom; y += bs.y, bn.nextBlockY())
+			for (int x = rect.left; x < rect.right; x += bs.x, bn.nextBlockX())
+				uploaded.Set(bn.value() >> 5);
+		off.pageLooperForRect(rect).loopPages([&](u32 page) { visited.Set(page); });
+		for (u32 page = 0; page < kPageCount; page++)
+			EXPECT_EQ(uploaded.Test(page), visited.Test(page)) << "page=" << page;
+		EXPECT_EQ(AnyPageDrawn(uploaded, draw_loop), hit);
+	};
+	// 1024 pixels span 16 pages at stride 10. The first 20 rows end at
+	// page 19 * 10 + 15 = 205, below draw page 0x1a40 >> 5 = 0xd2.
+	check(GSVector4i(0, 0, 1024, 20 * p.y), false);
+	check(GSVector4i(0, 0, 1024, 23 * p.y), true);
 }
 
 TEST(TCKeepSource, RecordPagesAccumulatesAcrossDraws)

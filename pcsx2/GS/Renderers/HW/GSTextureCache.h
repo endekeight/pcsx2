@@ -414,6 +414,7 @@ public:
 #endif
 #if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
 		u64 m_keep_draw_visit = 0;
+		GSTCKeepSource::PageBits m_uploaded_pages;
 #endif
 
 	public:
@@ -538,6 +539,21 @@ protected:
 		u64 would_keep = 0;
 		u64 kept = 0;
 		u64 removed_on_read = 0;
+		u64 t4h_rej_repeating = 0, t4h_rej_hash = 0, t4h_rej_complete = 0, t4h_rej_mip = 0;
+		u64 t4h_rej_tbw0 = 0, t4h_rej_bw0 = 0, t4h_rej_uploaded = 0, t4h_eligible = 0;
+		struct UploadedDiag
+		{
+			bool recorded = false, valid = false;
+			u32 src_tbp0 = 0, src_tbw = 0, src_tw = 0, src_th = 0, src_psm = 0;
+			u32 uploaded_pages = 0, uploaded_min = 0, uploaded_max = 0, first_hit_page = 0;
+			u32 draw_bp = 0, draw_bw = 0, draw_psm = 0;
+			GSVector4i draw_rect = {};
+		} uploaded;
+		struct LayerDiag
+		{
+			const char* reason = nullptr;
+			u32 src_tbp0 = 0, src_tw = 0, src_th = 0, complete_layers = 0, mip_levels = 0;
+		} layer;
 	} m_keep_source_stats;
 #endif
 	PaletteMap m_palette_map;

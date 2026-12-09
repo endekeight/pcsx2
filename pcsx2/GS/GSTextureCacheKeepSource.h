@@ -50,7 +50,7 @@ namespace GSTCKeepSource
 
 	inline bool KeepCandidateAllowed(const KeepCandidate& c)
 	{
-		return !c.target && !c.repeating && !c.from_hash_cache && c.complete_layers == 0 && c.mipmap_levels == 1 &&
+		return !c.target && !c.from_hash_cache && c.complete_layers == 0 && c.mipmap_levels == 1 &&
 		       c.source_tbw != 0 && c.draw_bw != 0;
 	}
 
