@@ -129,6 +129,14 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
 
 void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 {
+#if GS_TC_KEEP_SOURCE_STATS
+	static u32 keep_source_presents = 0;
+	if (++keep_source_presents >= 120)
+	{
+		g_texture_cache->PrintKeepSourceStats();
+		keep_source_presents = 0;
+	}
+#endif
 #if GS_DRAW_KIND_STATS
 	s_draw_kind.presents++;
 	if (s_draw_kind.presents >= 120)

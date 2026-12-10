@@ -1193,6 +1193,17 @@ GSTextureCache::Source* GSTextureCache::LookupDepthSource(const bool is_depth, c
 	GSTexture* const gpu_clut = (psm_s.pal > 0) ? g_gs_renderer->m_mem.m_clut.GetGPUTexture() : nullptr;
 	Source* src = FindSourceInMap(TEX0, TEXA, psm_s, clut, gpu_clut, GSVector2i(0, 0), region,
 		region.IsFixedTEX0(TEX0), m_src.m_map[TEX0.TBP0 >> 5], CLAMP, r);
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+	const GSOffset keep_offset(psm_s.info, TEX0.TBP0, TEX0.TBW, TEX0.PSM);
+	if (src && KeptSourceReadsDrawn(src, keep_offset, r))
+	{
+		m_src.RemoveAt(src);
+		src = nullptr;
+#if GS_TC_KEEP_SOURCE_STATS
+		m_keep_source_stats.removed_on_read++;
+#endif
+	}
+#endif
 	if (src)
 	{
 		GL_CACHE("TC: src hit: (0x%x, %s)", TEX0.TBP0, GSUtil::GetPSMName(TEX0.PSM));
@@ -1367,6 +1378,81 @@ GSTextureCache::Source* GSTextureCache::LookupDepthSource(const bool is_depth, c
 	return src;
 }
 
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+bool GSTextureCache::DrawTouchesUploadedPage(const Source* s, const GSOffset::PageLooper& drawn_pages)
+{
+	return !s->m_valid || GSTCKeepSource::AnyPageDrawn(s->m_uploaded_pages, [&](auto&& fn) { drawn_pages.loopPagesWithBreak(fn); });
+}
+#endif
+
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+bool GSTextureCache::KeptSourceReadsDrawn(Source* src, const GSOffset& offset, const GSVector4i& rect)
+{
+	return GSTCKeepSource::RemoveOnRead(src->m_drawn_pages, offset.bw(), rect.rempty(), [&](auto&& fn) { offset.pageLooperForRect(rect).loopPagesWithBreak(fn); });
+}
+#endif
+
+#if GS_TC_KEEP_SOURCE_STATS
+void GSTextureCache::PrintKeepSourceStats()
+{
+	u32 live_kept = 0;
+	u32 live_kept_1mib = 0;
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+	for (const Source* src : m_src.m_surfaces)
+	{
+		if (!src->m_drawn_pages.any)
+			continue;
+		live_kept++;
+		if (src->m_texture && src->m_texture->GetMemUsage() >= 1048576)
+			live_kept_1mib++;
+	}
+#endif
+	const auto& stats = m_keep_source_stats;
+	Console.WriteLnFmt("GSTCKEEP: presents=120 keep={} draw_removed={} draw_removed_t4h={} would_keep={} kept={} removed_on_read={} live_kept={} live_kept_1mib={} t4h_rej_repeating={} t4h_rej_hash={} t4h_rej_complete={} t4h_rej_mip={} t4h_rej_tbw0={} t4h_rej_bw0={} t4h_rej_uploaded={} t4h_eligible={}", GS_TC_KEEP_UNTOUCHED_SOURCE, stats.draw_removed, stats.draw_removed_t4h, stats.would_keep, stats.kept, stats.removed_on_read, live_kept, live_kept_1mib, stats.t4h_rej_repeating, stats.t4h_rej_hash, stats.t4h_rej_complete, stats.t4h_rej_mip, stats.t4h_rej_tbw0, stats.t4h_rej_bw0, stats.t4h_rej_uploaded, stats.t4h_eligible);
+	u32 live_src = 0, live_src_no_valid = 0, live_src_uploaded_empty = 0, t4h_rep = 0;
+	u32 t4h_rep_pages = 0, t4h_rep_min = GSTCKeepSource::kPageCount, t4h_rep_max = 0;
+	for (const Source* src : m_src.m_surfaces)
+	{
+		if (src->m_target)
+			continue;
+		live_src++;
+		if (!src->m_valid)
+		{
+			live_src_no_valid++;
+			continue;
+		}
+		if (!src->m_uploaded_pages.any)
+			live_src_uploaded_empty++;
+		if (src->m_repeating && (src->m_TEX0.PSM == PSMT4HL || src->m_TEX0.PSM == PSMT4HH))
+		{
+			t4h_rep++;
+			for (u32 page = 0; page < GSTCKeepSource::kPageCount; page++)
+			{
+				if (!src->m_uploaded_pages.Test(page))
+					continue;
+				t4h_rep_pages++;
+				t4h_rep_min = std::min(t4h_rep_min, page);
+				t4h_rep_max = std::max(t4h_rep_max, page);
+			}
+		}
+	}
+	Console.WriteLnFmt("GSTCKEEPUP: live_src={} no_valid={} uploaded_empty={} t4h_repeating={} t4h_uploaded_page_bits={} t4h_uploaded_min=0x{:x} t4h_uploaded_max=0x{:x}",
+		live_src, live_src_no_valid, live_src_uploaded_empty, t4h_rep, t4h_rep_pages, t4h_rep_min, t4h_rep_max);
+	const auto& d = stats.uploaded;
+	if (d.recorded)
+	{
+		if (d.valid)
+			Console.WriteLnFmt("GSTCKEEPDIAG: src_tbp0=0x{:x} src_tbw={} src_tw={} src_th={} src_psm=0x{:x} uploaded_pages={} uploaded_min=0x{:x} uploaded_max=0x{:x} draw_bp=0x{:x} draw_bw={} draw_psm=0x{:x} draw_rect=({},{},{},{}) first_hit_page=0x{:x}", d.src_tbp0, d.src_tbw, d.src_tw, d.src_th, d.src_psm, d.uploaded_pages, d.uploaded_min, d.uploaded_max, d.draw_bp, d.draw_bw, d.draw_psm, d.draw_rect.x, d.draw_rect.y, d.draw_rect.z, d.draw_rect.w, d.first_hit_page);
+		else
+			Console.WriteLnFmt("GSTCKEEPDIAG: src_tbp0=0x{:x} src_tbw={} src_tw={} src_th={} src_psm=0x{:x} valid=null draw_bp=0x{:x} draw_bw={} draw_psm=0x{:x} draw_rect=({},{},{},{}) first_hit_page=0x{:x}", d.src_tbp0, d.src_tbw, d.src_tw, d.src_th, d.src_psm, d.draw_bp, d.draw_bw, d.draw_psm, d.draw_rect.x, d.draw_rect.y, d.draw_rect.z, d.draw_rect.w, d.first_hit_page);
+	}
+	const auto& l = stats.layer;
+	if (l.reason)
+		Console.WriteLnFmt("GSTCKEEPDIAG2: reason={} src_tbp0=0x{:x} src_tw={} src_th={} complete_layers=0x{:x} mip_levels={}", l.reason, l.src_tbp0, l.src_tw, l.src_th, l.complete_layers, l.mip_levels);
+	m_keep_source_stats = {};
+}
+#endif
+
 GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, const GIFRegCLAMP& CLAMP, const GSVector4i& r, const GSVector2i* lod, const bool possible_shuffle, const bool linear, const GIFRegFRAME& frame, bool req_color, bool req_alpha)
 {
 	GL_CACHE("TC: Lookup Source <%d,%d => %d,%d> (0x%x, %s, BW: %u, CBP: 0x%x, TW: %d, TH: %d)", r.x, r.y, r.z, r.w, TEX0.TBP0, GSUtil::GetPSMName(TEX0.PSM), TEX0.TBW, TEX0.CBP, 1 << TEX0.TW, 1 << TEX0.TH);
@@ -1409,6 +1495,18 @@ GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const 
 	}
 	if (!src)
 		src = FindSourceInMap(TEX0, TEXA, psm_s, clut, gpu_clut, compare_lod, region, is_fixed_tex0, m_src.m_map[lookup_page], CLAMP, r);
+
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+	const GSOffset keep_offset(psm_s.info, TEX0.TBP0, TEX0.TBW, TEX0.PSM);
+	if (src && KeptSourceReadsDrawn(src, keep_offset, r))
+	{
+		m_src.RemoveAt(src);
+		src = nullptr;
+#if GS_TC_KEEP_SOURCE_STATS
+		m_keep_source_stats.removed_on_read++;
+#endif
+	}
+#endif
 
 	if (src && src->m_from_target && GSConfig.UserHacks_TextureInsideRt >= GSTextureInRtMode::MergeTargets && GSLocalMemory::GetUnwrappedEndBlockAddress(TEX0.TBP0, TEX0.TBW, TEX0.PSM, r) > src->m_from_target->m_end_block)
 	{
@@ -5522,6 +5620,16 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 		const int pages = (end_bp + ((1<<5)-1) - start_bp) >> 5;
 		// Remove Source that have same BP as the render target (color&dss)
 		/// rendering will dirty the copy
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+		const GSOffset::PageLooper keep_drawn_pages = off.pageLooperForRect(rect);
+		if (++m_keep_draw_serial == 0)
+		{
+			// Never reached in practice; reset every stamp so none can match the restarted serial.
+			for (Source* s : m_src.m_surfaces)
+				s->m_keep_draw_visit = 0;
+			m_keep_draw_serial = 1;
+		}
+#endif
 		for (int pgs = 0; pgs < pages; pgs++)
 		{
 #if GS_TC_LOOKUP_STATS
@@ -5543,6 +5651,107 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 				if ((GSUtil::HasSharedBits(psm, s->m_TEX0.PSM) && (end_bp > s->m_TEX0.TBP0 && start_bp < s->UnwrappedEndBlock()) && !s->m_target) ||
 					(GSUtil::HasSharedBits(bp, psm, s->m_from_target_TEX0.TBP0, s->m_TEX0.PSM) && s->m_target))
 				{
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+					if (s->m_keep_draw_visit == m_keep_draw_serial)
+						continue;
+					s->m_keep_draw_visit = m_keep_draw_serial;
+					const GSTCKeepSource::KeepCandidate candidate = {s->m_target, s->m_repeating, s->m_from_hash_cache != nullptr,
+						s->m_complete_layers, s->m_texture ? static_cast<u32>(s->m_texture->GetMipmapLevels()) : 0u,
+						static_cast<u32>(s->m_TEX0.TBW), off.bw()};
+					const bool keep_eligible = GSTCKeepSource::KeepCandidateAllowed(candidate) && !DrawTouchesUploadedPage(s, keep_drawn_pages);
+#endif
+#if GS_TC_KEEP_SOURCE_STATS
+					if (!candidate.target && (s->m_TEX0.PSM == PSMT4HL || s->m_TEX0.PSM == PSMT4HH))
+					{
+						auto& stats = m_keep_source_stats;
+						const char* layer_reason = nullptr;
+						if (candidate.from_hash_cache)
+							stats.t4h_rej_hash++;
+						else if (candidate.complete_layers != 0)
+						{
+							stats.t4h_rej_complete++;
+							layer_reason = "complete";
+						}
+						else if (candidate.mipmap_levels != 1)
+						{
+							stats.t4h_rej_mip++;
+							layer_reason = "mip";
+						}
+						else if (candidate.source_tbw == 0)
+							stats.t4h_rej_tbw0++;
+						else if (candidate.draw_bw == 0)
+							stats.t4h_rej_bw0++;
+						else if (keep_eligible)
+							stats.t4h_eligible++;
+						else
+						{
+							stats.t4h_rej_uploaded++;
+							auto& d = stats.uploaded;
+							if (!d.recorded)
+							{
+								d.recorded = true;
+								d.valid = s->m_valid != nullptr;
+								d.src_tbp0 = s->m_TEX0.TBP0;
+								d.src_tbw = s->m_TEX0.TBW;
+								d.src_tw = s->m_TEX0.TW;
+								d.src_th = s->m_TEX0.TH;
+								d.src_psm = s->m_TEX0.PSM;
+								d.draw_bp = bp;
+								d.draw_bw = bw;
+								d.draw_psm = psm;
+								d.draw_rect = rect;
+								if (d.valid)
+								{
+									for (u32 page = 0; page < GSTCKeepSource::kPageCount; page++)
+									{
+										if (s->m_uploaded_pages.Test(page))
+										{
+											if (d.uploaded_pages++ == 0)
+												d.uploaded_min = page;
+											d.uploaded_max = page;
+										}
+									}
+								}
+								keep_drawn_pages.loopPagesWithBreak([&](u32 page) {
+									if (s->m_valid && !s->m_uploaded_pages.Test(page))
+										return true;
+									d.first_hit_page = page % GSTCKeepSource::kPageCount;
+									return false;
+								});
+							}
+						}
+						if (layer_reason && !stats.layer.reason)
+						{
+							auto& l = stats.layer;
+							l.reason = layer_reason;
+							l.src_tbp0 = s->m_TEX0.TBP0;
+							l.src_tw = s->m_TEX0.TW;
+							l.src_th = s->m_TEX0.TH;
+							l.complete_layers = candidate.complete_layers;
+							l.mip_levels = candidate.mipmap_levels;
+						}
+					}
+					if (keep_eligible)
+						m_keep_source_stats.would_keep++;
+#endif
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+					if (!GSTCKeepSource::RemoveOnDraw(GS_TC_KEEP_UNTOUCHED_SOURCE, keep_eligible))
+					{
+						GSTCKeepSource::RecordPages(s->m_drawn_pages, [&](auto&& fn) { keep_drawn_pages.loopPages(fn); });
+#if GS_TC_KEEP_SOURCE_STATS
+						m_keep_source_stats.kept++;
+#endif
+						continue;
+					}
+#endif
+#if GS_TC_KEEP_SOURCE_STATS
+					if (!s->m_target)
+					{
+						m_keep_source_stats.draw_removed++;
+						if (s->m_TEX0.PSM == PSMT4HL || s->m_TEX0.PSM == PSMT4HH)
+							m_keep_source_stats.draw_removed_t4h++;
+					}
+#endif
 					m_src.RemoveAt(s);
 				}
 			}
@@ -8587,6 +8796,9 @@ void GSTextureCache::Source::Update(const GSVector4i& rect, int level)
 				if ((m_valid[row] & col) == 0)
 				{
 					m_valid[row] |= col;
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+					m_uploaded_pages.Set(bn.value() >> 5);
+#endif
 
 					Write(GSVector4i(x, y, x + bs.x, y + bs.y), level, off);
 
@@ -8608,6 +8820,9 @@ void GSTextureCache::Source::Update(const GSVector4i& rect, int level)
 				if ((m_valid[row] & col) == 0)
 				{
 					m_valid[row] |= col;
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+					m_uploaded_pages.Set(block >> 5);
+#endif
 
 					Write(GSVector4i(x, y, x + bs.x, y + bs.y), level, off);
 

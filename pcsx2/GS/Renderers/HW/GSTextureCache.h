@@ -22,6 +22,19 @@ class GSHwHack;
 #define GS_TC_LOOKUP_STATS 0
 #endif
 
+// Keep a non-target source over a render-target draw that touches none of the pages it
+// uploaded (deviation from upstream; C157 Gate 3: Tekken Tag slot 5 +37%, no regression).
+#ifndef GS_TC_KEEP_UNTOUCHED_SOURCE
+#define GS_TC_KEEP_UNTOUCHED_SOURCE 1
+#endif
+#ifndef GS_TC_KEEP_SOURCE_STATS
+#define GS_TC_KEEP_SOURCE_STATS 0
+#endif
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+#include "GS/GSTextureCacheKeepSource.h"
+static_assert(GSTCKeepSource::kPageCount == GS_MAX_PAGES);
+#endif
+
 // Count-only texture-cache hashing for the GSTCHASH line.
 #ifndef GS_TC_HASH_STATS
 #define GS_TC_HASH_STATS 0
@@ -398,6 +411,13 @@ public:
 		// Deliberately not initialized to save cycles.
 		std::array<u16, GS_MAX_PAGES> m_erase_it;
 		GSOffset::PageLooper m_pages;
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+		GSTCKeepSource::PageBits m_drawn_pages;
+#endif
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+		u64 m_keep_draw_visit = 0;
+		GSTCKeepSource::PageBits m_uploaded_pages;
+#endif
 
 	public:
 		Source(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA);
@@ -510,6 +530,34 @@ public:
 	};
 
 protected:
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+	u64 m_keep_draw_serial = 0;
+#endif
+#if GS_TC_KEEP_SOURCE_STATS
+	struct KeepSourceStats
+	{
+		u64 draw_removed = 0;
+		u64 draw_removed_t4h = 0;
+		u64 would_keep = 0;
+		u64 kept = 0;
+		u64 removed_on_read = 0;
+		u64 t4h_rej_repeating = 0, t4h_rej_hash = 0, t4h_rej_complete = 0, t4h_rej_mip = 0;
+		u64 t4h_rej_tbw0 = 0, t4h_rej_bw0 = 0, t4h_rej_uploaded = 0, t4h_eligible = 0;
+		struct UploadedDiag
+		{
+			bool recorded = false, valid = false;
+			u32 src_tbp0 = 0, src_tbw = 0, src_tw = 0, src_th = 0, src_psm = 0;
+			u32 uploaded_pages = 0, uploaded_min = 0, uploaded_max = 0, first_hit_page = 0;
+			u32 draw_bp = 0, draw_bw = 0, draw_psm = 0;
+			GSVector4i draw_rect = {};
+		} uploaded;
+		struct LayerDiag
+		{
+			const char* reason = nullptr;
+			u32 src_tbp0 = 0, src_tw = 0, src_th = 0, complete_layers = 0, mip_levels = 0;
+		} layer;
+	} m_keep_source_stats;
+#endif
 	PaletteMap m_palette_map;
 	SourceMap m_src;
 	u64 m_source_memory_usage = 0;
@@ -591,6 +639,9 @@ protected:
 public:
 	GSTextureCache();
 	~GSTextureCache();
+#if GS_TC_KEEP_SOURCE_STATS
+	void PrintKeepSourceStats();
+#endif
 
 	__fi u64 GetHashCacheMemoryUsage() const { return m_hash_cache_memory_usage; }
 	__fi u64 GetHashCacheReplacementMemoryUsage() const { return m_hash_cache_replacement_memory_usage; }
@@ -621,6 +672,12 @@ public:
 	void CombineAlignedInsideTargets(Target* target, GSTextureCache::Source* src = nullptr);
 
 private:
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+	static bool DrawTouchesUploadedPage(const Source* s, const GSOffset::PageLooper& drawn_pages);
+#endif
+#if GS_TC_KEEP_UNTOUCHED_SOURCE
+	bool KeptSourceReadsDrawn(Source* src, const GSOffset& offset, const GSVector4i& rect);
+#endif
 	Target* ProcessTargetAfterLookup(RescaleHelper& rescaler, Target* dst, GIFRegTEX0 TEX0, const GSVector2i& size, int type,
 		bool used, u32 fbmask, bool is_frame, bool preload, bool preserve_rgb = true, bool preserve_alpha = true,
 		const GSVector4i draw_rc = GSVector4i::zero(), bool is_shuffle = false, bool possible_clear = false,
