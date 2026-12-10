@@ -22,8 +22,10 @@ class GSHwHack;
 #define GS_TC_LOOKUP_STATS 0
 #endif
 
+// Keep a non-target source over a render-target draw that touches none of the pages it
+// uploaded (deviation from upstream; C157 Gate 3: Tekken Tag slot 5 +37%, no regression).
 #ifndef GS_TC_KEEP_UNTOUCHED_SOURCE
-#define GS_TC_KEEP_UNTOUCHED_SOURCE 0
+#define GS_TC_KEEP_UNTOUCHED_SOURCE 1
 #endif
 #ifndef GS_TC_KEEP_SOURCE_STATS
 #define GS_TC_KEEP_SOURCE_STATS 0
