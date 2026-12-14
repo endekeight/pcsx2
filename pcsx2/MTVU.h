@@ -16,7 +16,7 @@
 // the class layout depends on it, so every translation unit that includes this header must see
 // the same value (libpcsx2.a and its consumers); change the default here and rebuild all of them.
 #ifndef MTVU_SPLIT_RING_LINES
-#define MTVU_SPLIT_RING_LINES 0
+#define MTVU_SPLIT_RING_LINES 1
 #endif
 
 #if MTVU_SPLIT_RING_LINES
