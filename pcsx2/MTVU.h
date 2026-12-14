@@ -12,6 +12,17 @@
 #define MTVU_LOG(...) do{} while(0)
 //#define MTVU_LOG DevCon.WriteLn
 
+// 1 puts every group of ring fields that a different thread writes on its own cache line;
+// the class layout depends on it, so every translation unit that includes this header must see
+// the same value (libpcsx2.a and its consumers); change the default here and rebuild all of them.
+#ifndef MTVU_SPLIT_RING_LINES
+#define MTVU_SPLIT_RING_LINES 1
+#endif
+
+#if MTVU_SPLIT_RING_LINES
+#include <cstddef>
+#endif
+
 // Notes:
 // - This class should only be accessed from the EE thread...
 // - buffer_size must be power of 2
@@ -23,15 +34,25 @@ class VU_Thread final {
 	// Note: keep atomic on separate cache line to avoid CPU conflict
 	alignas(__cachelinesize) std::atomic<int> m_ato_read_pos; // Only modified by VU thread
 	alignas(__cachelinesize) std::atomic<int> m_ato_write_pos;    // Only modified by EE thread
+#if MTVU_SPLIT_RING_LINES
+	alignas(__cachelinesize) int m_read_pos; // temporary read pos (local to the VU thread)
+	alignas(__cachelinesize) int m_write_pos; // temporary write pos (local to the EE thread)
+	alignas(__cachelinesize) Threading::WorkSema semaEvent;
+#else
 	alignas(__cachelinesize) int  m_read_pos; // temporary read pos (local to the VU thread)
 	int  m_write_pos; // temporary write pos (local to the EE thread)
 	Threading::WorkSema semaEvent;
+#endif
 	std::atomic_bool m_shutdown_flag{false};
 
 	Threading::Thread m_thread;
 
 public:
+#if MTVU_SPLIT_RING_LINES
+	alignas(__cachelinesize) vifStruct vif; // starts a line, so the unpack state does not share one with semaEvent
+#else
 	alignas(16)  vifStruct        vif;
+#endif
 	alignas(16)  VIFregisters     vifRegs;
 	Threading::UserspaceSemaphore semaXGkick;
 	std::atomic<unsigned int> vuCycles[4]; // Used for VU cycle stealing hack
@@ -118,6 +139,49 @@ private:
 	void WriteRegs(VIFregisters* src);
 
 	u32 Get_vuCycles();
+
+#if MTVU_SPLIT_RING_LINES
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+#endif
+	// Verify that each ring field group starts on its own cache line in field order.
+	static inline void CheckRingLayout()
+	{
+		static_assert(offsetof(VU_Thread, m_ato_read_pos) % __cachelinesize == 0,
+			"m_ato_read_pos must start on a cache line boundary");
+		static_assert(offsetof(VU_Thread, m_ato_write_pos) % __cachelinesize == 0,
+			"m_ato_write_pos must start on a cache line boundary");
+		static_assert(offsetof(VU_Thread, m_read_pos) % __cachelinesize == 0,
+			"m_read_pos must start on a cache line boundary");
+		static_assert(offsetof(VU_Thread, m_write_pos) % __cachelinesize == 0,
+			"m_write_pos must start on a cache line boundary");
+		static_assert(offsetof(VU_Thread, semaEvent) % __cachelinesize == 0,
+			"semaEvent must start on a cache line boundary");
+		static_assert(offsetof(VU_Thread, vif) % __cachelinesize == 0,
+			"vif must start on a cache line boundary");
+
+		static_assert(offsetof(VU_Thread, m_ato_read_pos) < offsetof(VU_Thread, m_ato_write_pos),
+			"m_ato_read_pos must precede m_ato_write_pos");
+		static_assert(offsetof(VU_Thread, m_ato_write_pos) < offsetof(VU_Thread, m_read_pos),
+			"m_ato_write_pos must precede m_read_pos");
+		static_assert(offsetof(VU_Thread, m_read_pos) < offsetof(VU_Thread, m_write_pos),
+			"m_read_pos must precede m_write_pos");
+		static_assert(offsetof(VU_Thread, m_write_pos) < offsetof(VU_Thread, semaEvent),
+			"m_write_pos must precede semaEvent");
+		static_assert(offsetof(VU_Thread, semaEvent) < offsetof(VU_Thread, m_shutdown_flag),
+			"semaEvent must precede m_shutdown_flag");
+		static_assert(offsetof(VU_Thread, semaEvent) < offsetof(VU_Thread, m_thread),
+			"semaEvent must precede m_thread");
+		static_assert(offsetof(VU_Thread, m_shutdown_flag) < offsetof(VU_Thread, vif),
+			"m_shutdown_flag must precede vif");
+		static_assert(offsetof(VU_Thread, m_thread) < offsetof(VU_Thread, vif),
+			"m_thread must precede vif");
+	}
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+#endif
 };
 
 extern VU_Thread vu1Thread;
