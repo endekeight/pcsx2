@@ -248,27 +248,32 @@ TEST(AudioStretchWorker, QueueFullBlocksWithoutDropping)
 			}
 		});
 
-		u32 last_count = completed_writes.load(std::memory_order_acquire);
-		u32 stable_ms = 0;
-		for (u32 elapsed_ms = 0; elapsed_ms < 2000; elapsed_ms++)
+		constexpr u32 expected_blocked_count = queue_capacity_chunks + 1;
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (std::chrono::steady_clock::now() < deadline)
 		{
+			if (completed_writes.load(std::memory_order_acquire) >= expected_blocked_count)
+				break;
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			const u32 cur_count = completed_writes.load(std::memory_order_acquire);
-			if (cur_count == last_count && cur_count > 0)
-			{
-				stable_ms++;
-				if (stable_ms >= 50)
-					break;
-			}
-			else
-			{
-				last_count = cur_count;
-				stable_ms = 0;
-			}
 		}
 
+		// Confirm the producer remains blocked at expected_blocked_count for 100 ms.
+		const auto hold_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+		bool stayed_blocked = true;
+		while (std::chrono::steady_clock::now() < hold_until)
+		{
+			if (completed_writes.load(std::memory_order_acquire) != expected_blocked_count)
+			{
+				stayed_blocked = false;
+				break;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+
+		// Use non-fatal EXPECT only before HoldWorker(false) and producer.join() so release and join always run.
 		const u32 blocked_count = completed_writes.load(std::memory_order_acquire);
-		EXPECT_EQ(blocked_count, queue_capacity_chunks + 1);
+		EXPECT_TRUE(stayed_blocked);
+		EXPECT_EQ(blocked_count, expected_blocked_count);
 		EXPECT_LT(blocked_count, total_chunks);
 
 		stream_a.HoldWorker(false);
