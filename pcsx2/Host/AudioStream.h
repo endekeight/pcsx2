@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Host/AudioStreamTypes.h"
+#include "SPU2/NeonMixConfig.h"
 
 #include <array>
 #include <atomic>
@@ -63,7 +64,11 @@ public:
 	__fi u32 GetBufferSize() const { return m_buffer_size; }
 	__fi u32 GetTargetBufferSize() const { return m_target_buffer_size; }
 	__fi u32 GetOutputVolume() const { return m_volume; }
+#if SPU2_NEON_MIX
+	__fi float GetNominalTempo() const { return m_nominal_rate.load(std::memory_order_relaxed); }
+#else
 	__fi float GetNominalTempo() const { return m_nominal_rate; }
+#endif
 	__fi AudioExpansionMode GetExpansionMode() const { return m_parameters.expansion_mode; }
 	__fi bool IsExpansionEnabled() const { return m_parameters.expansion_mode != AudioExpansionMode::Disabled; }
 	__fi bool IsStretchEnabled() const { return m_stretch_enabled; }
@@ -134,6 +139,9 @@ protected:
 	bool m_paused = false;
 
 private:
+#if SPU2_NEON_MIX
+	struct StretchWorker;
+#endif
 	static constexpr u32 AVERAGING_BUFFER_SIZE = 256;
 	static constexpr u32 AVERAGING_WINDOW = 50;
 	static constexpr u32 STRETCH_RESET_THRESHOLD = 5;
@@ -173,10 +181,20 @@ private:
 	std::unique_ptr<soundtouch::SoundTouch> m_soundtouch;
 
 	u32 m_target_buffer_size = 0;
+#if SPU2_NEON_MIX
+	std::atomic<u32> m_stretch_reset{STRETCH_RESET_THRESHOLD};
+	static_assert(sizeof(std::atomic<u32>) == sizeof(u32) && alignof(std::atomic<u32>) == alignof(u32));
+#else
 	u32 m_stretch_reset = STRETCH_RESET_THRESHOLD;
+#endif
 
 	u32 m_stretch_ok_count = 0;
+#if SPU2_NEON_MIX
+	std::atomic<float> m_nominal_rate{1.0f};
+	static_assert(sizeof(std::atomic<float>) == sizeof(float) && alignof(std::atomic<float>) == alignof(float));
+#else
 	float m_nominal_rate = 1.0f;
+#endif
 	float m_dynamic_target_usage = 0.0f;
 
 	u32 m_average_position = 0;
@@ -194,6 +212,10 @@ private:
 	std::unique_ptr<float[]> m_expand_buffer;
 	float* m_expand_output_buffer = nullptr;
 	u32 m_expand_buffer_pos = 0;
+
+#if SPU2_NEON_MIX
+	std::unique_ptr<StretchWorker> m_stretch_worker;
+#endif
 };
 
 template <AudioExpansionMode mode, AudioStream::ReadChannel c0, AudioStream::ReadChannel c1, AudioStream::ReadChannel c2,

@@ -24,6 +24,12 @@
 #include <cstring>
 #include <limits>
 
+#if SPU2_NEON_MIX
+#include "common/Threading.h"
+#include <condition_variable>
+#include <mutex>
+#endif
+
 //#define LOG_UNDERRUN(...) DEV_LOG(__VA_ARGS__)
 #define LOG_UNDERRUN(...) (void)0
 static constexpr bool LOG_TIMESTRETCH_STATS = false;
@@ -47,6 +53,91 @@ AudioStream::DeviceInfo::DeviceInfo(std::string name_, std::string display_name_
 
 AudioStream::DeviceInfo::~DeviceInfo() = default;
 
+#if SPU2_NEON_MIX
+struct AudioStream::StretchWorker
+{
+	static constexpr u32 QUEUE_CAPACITY_CHUNKS = 64;
+
+	std::vector<SampleType> queue_buffer;
+	std::vector<SampleType> worker_chunk;
+	std::vector<SampleType> receive_buffer;
+	u32 chunk_samples = 0;
+	u32 head = 0;
+	u32 tail = 0;
+	u32 count = 0;
+	bool stop = false;
+	std::atomic<u64> epoch{0};
+	std::mutex queue_mutex;
+	std::condition_variable cv_not_empty;
+	std::condition_variable cv_not_full;
+	std::mutex process_mutex;
+	Threading::Thread thread;
+
+	StretchWorker(AudioStream& owner, u32 channels)
+		: chunk_samples(CHUNK_SIZE * channels)
+	{
+		queue_buffer.resize(QUEUE_CAPACITY_CHUNKS * chunk_samples);
+		worker_chunk.resize(chunk_samples);
+		receive_buffer.resize(chunk_samples);
+		thread.Start([this, &owner]() { ThreadLoop(owner); });
+	}
+
+	void Stop()
+	{
+		{
+			std::lock_guard<std::mutex> lock(queue_mutex);
+			stop = true;
+		}
+		cv_not_empty.notify_all();
+		cv_not_full.notify_all();
+		if (thread.Joinable())
+			thread.Join();
+	}
+
+	void Enqueue(const SampleType* block)
+	{
+		{
+			std::unique_lock<std::mutex> lock(queue_mutex);
+			cv_not_full.wait(lock, [this]() { return count < QUEUE_CAPACITY_CHUNKS || stop; });
+			if (stop)
+				return;
+
+			std::memcpy(&queue_buffer[tail * chunk_samples], block, chunk_samples * sizeof(SampleType));
+			tail = (tail + 1) & (QUEUE_CAPACITY_CHUNKS - 1);
+			count++;
+		}
+		cv_not_empty.notify_one();
+	}
+
+	void ThreadLoop(AudioStream& owner)
+	{
+		Threading::SetNameOfCurrentThread("SPU2 Stretch");
+		for (;;)
+		{
+			u64 chunk_epoch = 0;
+			{
+				std::unique_lock<std::mutex> lock(queue_mutex);
+				cv_not_empty.wait(lock, [this]() { return count > 0 || stop; });
+				if (stop)
+					break;
+
+				std::memcpy(worker_chunk.data(), &queue_buffer[head * chunk_samples], chunk_samples * sizeof(SampleType));
+				head = (head + 1) & (QUEUE_CAPACITY_CHUNKS - 1);
+				count--;
+				chunk_epoch = epoch.load(std::memory_order_acquire);
+			}
+			cv_not_full.notify_one();
+
+			std::lock_guard<std::mutex> process_lock(process_mutex);
+			if (chunk_epoch != epoch.load(std::memory_order_acquire))
+				continue;
+
+			owner.StretchWriteBlock(worker_chunk.data());
+		}
+	}
+};
+#endif
+
 AudioStream::AudioStream(u32 sample_rate, const AudioStreamParameters& parameters)
 	: m_sample_rate(sample_rate)
 	, m_parameters(parameters)
@@ -57,7 +148,12 @@ AudioStream::AudioStream(u32 sample_rate, const AudioStreamParameters& parameter
 
 AudioStream::~AudioStream()
 {
+#if SPU2_NEON_MIX
+	StretchDestroy();
 	DestroyBuffer();
+#else
+	DestroyBuffer();
+#endif
 }
 
 std::unique_ptr<AudioStream> AudioStream::CreateNullStream(u32 sample_rate, u32 buffer_ms)
@@ -424,6 +520,37 @@ void AudioStream::DestroyBuffer()
 
 void AudioStream::EmptyBuffer()
 {
+#if SPU2_NEON_MIX
+	std::unique_lock<std::mutex> process_lock;
+	if (m_stretch_worker)
+	{
+		process_lock = std::unique_lock<std::mutex>(m_stretch_worker->process_mutex);
+		{
+			std::lock_guard<std::mutex> queue_lock(m_stretch_worker->queue_mutex);
+			m_stretch_worker->head = 0;
+			m_stretch_worker->tail = 0;
+			m_stretch_worker->count = 0;
+			m_stretch_worker->epoch.fetch_add(1, std::memory_order_release);
+		}
+		m_stretch_worker->cv_not_full.notify_all();
+	}
+
+	if (IsExpansionEnabled())
+	{
+		m_expander->Flush();
+		m_expand_output_buffer = nullptr;
+		m_expand_buffer_pos = 0;
+	}
+
+	if (IsStretchEnabled())
+	{
+		m_soundtouch->clear();
+		if (IsStretchEnabled())
+			m_soundtouch->setTempo(m_nominal_rate.load(std::memory_order_relaxed));
+	}
+
+	m_wpos.store(m_rpos.load(std::memory_order_acquire), std::memory_order_release);
+#else
 	if (IsExpansionEnabled())
 	{
 		m_expander->Flush();
@@ -439,11 +566,16 @@ void AudioStream::EmptyBuffer()
 	}
 
 	m_wpos.store(m_rpos.load(std::memory_order_acquire), std::memory_order_release);
+#endif
 }
 
 void AudioStream::SetNominalRate(float tempo)
 {
+#if SPU2_NEON_MIX
+	m_nominal_rate.store(tempo, std::memory_order_relaxed);
+#else
 	m_nominal_rate = tempo;
+#endif
 }
 
 void AudioStream::UpdateTargetTempo(float tempo)
@@ -451,6 +583,24 @@ void AudioStream::UpdateTargetTempo(float tempo)
 	if (!IsStretchEnabled())
 		return;
 
+#if SPU2_NEON_MIX
+	std::unique_lock<std::mutex> process_lock;
+	if (m_stretch_worker)
+		process_lock = std::unique_lock<std::mutex>(m_stretch_worker->process_mutex);
+
+	// undo sqrt()
+	if (tempo)
+		tempo *= tempo;
+
+	m_average_position = AVERAGING_WINDOW;
+	m_average_available = AVERAGING_WINDOW;
+	std::fill_n(m_average_fullness.data(), AVERAGING_WINDOW, tempo);
+	m_soundtouch->setTempo(tempo);
+	m_stretch_reset.store(0, std::memory_order_relaxed);
+	m_stretch_inactive = false;
+	m_stretch_ok_count = 0;
+	m_dynamic_target_usage = static_cast<float>(m_target_buffer_size) * m_nominal_rate.load(std::memory_order_relaxed);
+#else
 	// undo sqrt()
 	if (tempo)
 		tempo *= tempo;
@@ -463,6 +613,7 @@ void AudioStream::UpdateTargetTempo(float tempo)
 	m_stretch_inactive = false;
 	m_stretch_ok_count = 0;
 	m_dynamic_target_usage = static_cast<float>(m_target_buffer_size) * m_nominal_rate;
+#endif
 }
 
 void AudioStream::SetStretchEnabled(bool enabled)
@@ -475,12 +626,21 @@ void AudioStream::SetStretchEnabled(bool enabled)
 	if (!paused)
 		SetPaused(true);
 
+#if SPU2_NEON_MIX
+	StretchDestroy();
+	DestroyBuffer();
+	m_stretch_enabled = enabled;
+
+	AllocateBuffer();
+	StretchAllocate();
+#else
 	DestroyBuffer();
 	StretchDestroy();
 	m_stretch_enabled = enabled;
 
 	AllocateBuffer();
 	StretchAllocate();
+#endif
 
 	if (!paused)
 		SetPaused(false);
@@ -564,6 +724,37 @@ void AudioStream::WriteChunk(const SampleType* chunk)
 		return;
 	}
 
+#if SPU2_NEON_MIX
+	if (IsExpansionEnabled())
+	{
+		std::memcpy(m_expand_buffer.get() + m_expand_buffer_pos * NUM_INPUT_CHANNELS, chunk, CHUNK_SIZE * NUM_INPUT_CHANNELS * sizeof(SampleType));
+
+		// Output the corresponding block.
+		if (m_expand_output_buffer)
+		{
+			const SampleType* block = m_expand_output_buffer + m_expand_buffer_pos * m_internal_channels;
+			if (IsStretchEnabled() && m_stretch_worker)
+				m_stretch_worker->Enqueue(block);
+			else
+				InternalWriteFrames(block, CHUNK_SIZE);
+		}
+
+		// Decode the next block if we buffered enough.
+		m_expand_buffer_pos += CHUNK_SIZE;
+		if (m_expand_buffer_pos == m_parameters.expand_block_size)
+		{
+			m_expand_buffer_pos = 0;
+			m_expand_output_buffer = m_expander->Decode(m_expand_buffer.get());
+		}
+	}
+	else
+	{
+		if (m_stretch_worker)
+			m_stretch_worker->Enqueue(chunk);
+		else
+			StretchWriteBlock(chunk);
+	}
+#else
 	if (IsExpansionEnabled())
 	{
 		// StretchWriteBlock() overwrites the staging buffer on output, so we need to copy into the expand buffer first.
@@ -585,6 +776,7 @@ void AudioStream::WriteChunk(const SampleType* chunk)
 	{
 		StretchWriteBlock(chunk);
 	}
+#endif
 }
 
 template <class T>
@@ -619,10 +811,21 @@ void AudioStream::StretchAllocate()
 	m_average_available = 0;
 
 	m_staging_buffer_pos = 0;
+
+#if SPU2_NEON_MIX
+	m_stretch_worker = std::make_unique<StretchWorker>(*this, m_internal_channels);
+#endif
 }
 
 void AudioStream::StretchDestroy()
 {
+#if SPU2_NEON_MIX
+	if (m_stretch_worker)
+	{
+		m_stretch_worker->Stop();
+		m_stretch_worker.reset();
+	}
+#endif
 	m_soundtouch.reset();
 }
 
@@ -633,11 +836,20 @@ void AudioStream::StretchWriteBlock(const float* block)
 	{
 		m_soundtouch->putSamples(block, CHUNK_SIZE);
 
+#if SPU2_NEON_MIX
+		SampleType* const recv_buf = m_stretch_worker ? m_stretch_worker->receive_buffer.data() : m_staging_buffer.get();
+		u32 tempProgress;
+		while (tempProgress = m_soundtouch->receiveSamples(recv_buf, CHUNK_SIZE), tempProgress != 0)
+		{
+			InternalWriteFrames(recv_buf, tempProgress);
+		}
+#else
 		u32 tempProgress;
 		while (tempProgress = m_soundtouch->receiveSamples(m_staging_buffer.get(), CHUNK_SIZE), tempProgress != 0)
 		{
 			InternalWriteFrames(m_staging_buffer.get(), tempProgress);
 		}
+#endif
 
 		if (IsStretchEnabled())
 			UpdateStretchTempo();

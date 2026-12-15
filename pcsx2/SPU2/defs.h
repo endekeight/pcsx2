@@ -9,15 +9,7 @@
 #include <array>
 #include <cstdio>
 
-#ifndef SPU2_NEON_MIX
-#define SPU2_NEON_MIX 0
-#endif
-
-#if SPU2_NEON_MIX && (defined(__aarch64__) || defined(_M_ARM64))
-#define SPU2_NEON_MIX_ACTIVE 1
-#else
-#define SPU2_NEON_MIX_ACTIVE 0
-#endif
+#include "SPU2/NeonMixConfig.h"
 
 // --------------------------------------------------------------------------------------
 //  SPU2 Register Table LUT

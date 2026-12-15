@@ -139,6 +139,11 @@ clang++ -std=c++20 $ARCH_FLAGS \
   -I"$DIR/3rdparty/libzip/lib" \
   -I"$DIR/3rdparty/libzip/msvc" \
   -I"$DIR/3rdparty/imgui/include" \
+  -I"$DIR/3rdparty/freesurround/include" \
+  -I"$DIR/3rdparty/freesurround/src" \
+  -I"$DIR/3rdparty/soundtouch/soundtouch" \
+  -DSOUNDTOUCH_FLOAT_SAMPLES \
+  -DST_NO_EXCEPTION_HANDLING \
   "$DIR/3rdparty/googletest/googletest/src/gtest-all.cc" \
   "$DIR/3rdparty/googletest/googlemock/src/gmock-all.cc" \
   "$DIR/3rdparty/googletest/googletest/src/gtest_main.cc" \
@@ -156,10 +161,30 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/common/StringUtil.cpp" \
   "$DIR/common/Timer.cpp" \
   "$DIR/common/AlignedMalloc.cpp" \
+  "$DIR/common/SettingsWrapper.cpp" \
   "$DIR/common/Darwin/DarwinMisc.cpp" \
   "$DIR/common/Darwin/DarwinThreads.cpp" \
+  "$DIR/3rdparty/freesurround/src/ChannelMaps.cpp" \
+  "$DIR/3rdparty/freesurround/src/FreeSurroundDecoder.cpp" \
+  "$DIR/3rdparty/freesurround/src/kiss_fft.cpp" \
+  "$DIR/3rdparty/freesurround/src/kiss_fftr.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/AAFilter.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/BPMDetect.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/cpu_detect_x86.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/FIFOSampleBuffer.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/FIRFilter.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/InterpolateCubic.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/InterpolateLinear.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/InterpolateShannon.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/mmx_optimized.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/PeakFinder.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/RateTransposer.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/SoundTouch.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/sse_optimized.cpp" \
+  "$DIR/3rdparty/soundtouch/source/SoundTouch/TDStretch.cpp" \
   "$DIR/tests/ctest/TestStubs.cpp" \
   "$DIR/tests/ctest/core/StubHost.cpp" \
+  "$DIR/pcsx2/Host/AudioStream.cpp" \
   "$DIR/pcsx2/Patch.cpp" \
   "$DIR/pcsx2/SPU2/ADSR.cpp" \
   "$DIR/pcsx2/SPU2/ReverbResample.cpp" \
@@ -188,6 +213,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/tests/ctest/core/GS/tc_block_id_tests.cpp" \
   "$DIR/tests/ctest/core/GS/gif_fused_layout_tests.cpp" \
   "$DIR/tests/ctest/core/spu2_neon_mix_tests.cpp" \
+  "$DIR/tests/ctest/core/audio_stretch_worker_tests.cpp" \
   -framework Foundation -framework Cocoa -framework IOKit \
   -o "$BUILD_DIR/core_test"
 
