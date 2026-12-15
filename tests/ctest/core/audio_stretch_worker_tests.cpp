@@ -7,6 +7,7 @@
 #include "pcsx2/SPU2/NeonMixConfig.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -43,6 +44,11 @@ namespace
 		void StopWorker()
 		{
 			StopStretchWorkerForTest();
+		}
+
+		void HoldWorker(bool hold)
+		{
+			HoldStretchWorkerForTest(hold);
 		}
 #endif
 	};
@@ -221,13 +227,56 @@ TEST(AudioStretchWorker, QueueFullBlocksWithoutDropping)
 		stream_a.SetNominalRate(1.0f);
 		stream_b.SetNominalRate(1.0f);
 
-		constexpr u32 total_chunks = 256;
+		constexpr u32 queue_capacity_chunks = 64;
+		constexpr u32 total_chunks = queue_capacity_chunks + 2;
 		std::vector<AudioStream::SampleType> chunk(AudioStream::CHUNK_SIZE * AudioStream::NUM_INPUT_CHANNELS);
+
+		// Hold process_mutex before the producer starts: the worker dequeues 1 chunk
+		// (releasing 1 queue slot) and then blocks on process_mutex, so the producer
+		// completes 64 (queued) + 1 (dequeued by worker) = 65 WriteChunk calls before
+		// blocking on the 66th chunk.
+		stream_a.HoldWorker(true);
+
+		std::atomic<u32> completed_writes{0};
+		std::thread producer([&]() {
+			for (u32 c = 0; c < total_chunks; c++)
+			{
+				std::vector<AudioStream::SampleType> p_chunk(AudioStream::CHUNK_SIZE * AudioStream::NUM_INPUT_CHANNELS);
+				FillStereoChunk(p_chunk.data(), c * AudioStream::CHUNK_SIZE);
+				stream_a.WriteChunk(p_chunk.data());
+				completed_writes.fetch_add(1, std::memory_order_release);
+			}
+		});
+
+		u32 last_count = completed_writes.load(std::memory_order_acquire);
+		u32 stable_ms = 0;
+		for (u32 elapsed_ms = 0; elapsed_ms < 2000; elapsed_ms++)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			const u32 cur_count = completed_writes.load(std::memory_order_acquire);
+			if (cur_count == last_count && cur_count > 0)
+			{
+				stable_ms++;
+				if (stable_ms >= 50)
+					break;
+			}
+			else
+			{
+				last_count = cur_count;
+				stable_ms = 0;
+			}
+		}
+
+		const u32 blocked_count = completed_writes.load(std::memory_order_acquire);
+		EXPECT_EQ(blocked_count, queue_capacity_chunks + 1);
+		EXPECT_LT(blocked_count, total_chunks);
+
+		stream_a.HoldWorker(false);
+		producer.join();
 
 		for (u32 c = 0; c < total_chunks; c++)
 		{
 			FillStereoChunk(chunk.data(), c * AudioStream::CHUNK_SIZE);
-			stream_a.WriteChunk(chunk.data());
 			stream_b.WriteChunk(chunk.data());
 		}
 
@@ -243,26 +292,67 @@ TEST(AudioStretchWorker, UnderrunThenRecovery)
 	GTEST_SKIP() << "SPU2_NEON_MIX is 0";
 #else
 	RunWithTimeout("AudioStretchWorker.UnderrunThenRecovery", []() {
-		TestAudioStream stream(48000, MakeDefaultParams(), true);
-		stream.SetNominalRate(1.0f);
+		TestAudioStream stream_a(48000, MakeDefaultParams(), true);
+		TestAudioStream stream_b(48000, MakeDefaultParams(), true);
+		stream_b.StopWorker();
+
+		stream_a.SetNominalRate(1.0f);
+		stream_b.SetNominalRate(1.0f);
 
 		// Read more frames than are buffered to trigger StretchUnderrun().
 		constexpr u32 underrun_frames = 512;
-		std::vector<AudioStream::SampleType> out(underrun_frames * AudioStream::NUM_INPUT_CHANNELS);
-		stream.PullFrames(out.data(), underrun_frames);
+		std::vector<AudioStream::SampleType> underrun_out(underrun_frames * AudioStream::NUM_INPUT_CHANNELS);
+		stream_a.PullFrames(underrun_out.data(), underrun_frames);
+		stream_b.PullFrames(underrun_out.data(), underrun_frames);
 
-		const u32 before = stream.GetBufferedFramesRelaxed();
+		const u32 before = stream_a.GetBufferedFramesRelaxed();
 		std::vector<AudioStream::SampleType> chunk(AudioStream::CHUNK_SIZE * AudioStream::NUM_INPUT_CHANNELS);
 		for (u32 c = 0; c < 50; c++)
 		{
 			FillStereoChunk(chunk.data(), c * AudioStream::CHUNK_SIZE);
-			stream.WriteChunk(chunk.data());
+			stream_a.WriteChunk(chunk.data());
+			stream_b.WriteChunk(chunk.data());
 		}
 
-		stream.WaitForIdle();
-		const u32 after = stream.GetBufferedFramesRelaxed();
+		stream_a.WaitForIdle();
+		const u32 after = stream_a.GetBufferedFramesRelaxed();
 		EXPECT_GT(after, before);
 		EXPECT_LE(after, before + 50 * AudioStream::CHUNK_SIZE);
+		ASSERT_EQ(stream_b.GetBufferedFramesRelaxed(), after);
+		ASSERT_GT(after, 512u);
+
+		// Read in two passes so the second pass has < toFill frames remaining:
+		// the first pass must clear m_filling, otherwise the second pass outputs silence.
+		const u32 first_read = after - 512;
+		const u32 second_read = 512;
+		std::vector<AudioStream::SampleType> out_a(after * AudioStream::NUM_INPUT_CHANNELS);
+		std::vector<AudioStream::SampleType> out_b(after * AudioStream::NUM_INPUT_CHANNELS);
+		stream_a.PullFrames(out_a.data(), first_read);
+		stream_b.PullFrames(out_b.data(), first_read);
+		stream_a.PullFrames(out_a.data() + first_read * AudioStream::NUM_INPUT_CHANNELS, second_read);
+		stream_b.PullFrames(out_b.data() + first_read * AudioStream::NUM_INPUT_CHANNELS, second_read);
+
+		bool has_nonzero_left = false;
+		bool has_nonzero_right = false;
+		for (u32 i = first_read; i < after; i++)
+		{
+			if (out_a[i * AudioStream::NUM_INPUT_CHANNELS + 0] != 0.0f)
+				has_nonzero_left = true;
+			if (out_a[i * AudioStream::NUM_INPUT_CHANNELS + 1] != 0.0f)
+				has_nonzero_right = true;
+		}
+		EXPECT_TRUE(has_nonzero_left);
+		EXPECT_TRUE(has_nonzero_right);
+
+		for (size_t i = 0; i < out_a.size(); i++)
+		{
+			if (std::memcmp(&out_a[i], &out_b[i], sizeof(AudioStream::SampleType)) != 0)
+			{
+				FAIL() << "First differing sample at index " << i << " (frame " << (i / AudioStream::NUM_INPUT_CHANNELS)
+					   << ", ch " << (i % AudioStream::NUM_INPUT_CHANNELS) << "): worker=" << out_a[i]
+					   << " sync=" << out_b[i];
+			}
+		}
 	});
 #endif
 }
@@ -318,6 +408,17 @@ TEST(AudioStretchWorker, SetStretchEnabledToggleDuringWrites)
 			{
 				std::vector<AudioStream::SampleType> out(avail * AudioStream::NUM_INPUT_CHANNELS);
 				stream.PullFrames(out.data(), avail);
+				bool has_nonzero_left = false;
+				bool has_nonzero_right = false;
+				for (u32 i = 0; i < avail; i++)
+				{
+					if (out[i * AudioStream::NUM_INPUT_CHANNELS + 0] != 0.0f)
+						has_nonzero_left = true;
+					if (out[i * AudioStream::NUM_INPUT_CHANNELS + 1] != 0.0f)
+						has_nonzero_right = true;
+				}
+				EXPECT_TRUE(has_nonzero_left);
+				EXPECT_TRUE(has_nonzero_right);
 			}
 			return avail;
 		};
@@ -333,7 +434,8 @@ TEST(AudioStretchWorker, SetStretchEnabledToggleDuringWrites)
 
 		stream.SetStretchEnabled(true);
 		write_50(100 * AudioStream::CHUNK_SIZE);
-		drain_phase(true);
+		const u32 phase3_avail = drain_phase(true);
+		EXPECT_GT(phase3_avail, 0u);
 
 		stream.SetStretchEnabled(false);
 		EXPECT_FALSE(stream.IsStretchEnabled());

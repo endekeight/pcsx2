@@ -132,6 +132,7 @@ protected:
 #if SPU2_NEON_MIX
 	void WaitForStretchWorkerIdleForTest();
 	void StopStretchWorkerForTest();
+	void HoldStretchWorkerForTest(bool hold);
 #endif
 
 	template <AudioExpansionMode mode, ReadChannel c0 = READ_CHANNEL_NONE, ReadChannel c1 = READ_CHANNEL_NONE,

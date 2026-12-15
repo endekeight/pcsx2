@@ -74,6 +74,7 @@ struct AudioStream::StretchWorker
 	std::condition_variable cv_not_full;
 	std::condition_variable cv_idle;
 	std::mutex process_mutex;
+	std::unique_lock<std::mutex> test_hold_lock;
 	Threading::Thread thread;
 
 	explicit StretchWorker(u32 channels)
@@ -561,6 +562,7 @@ void AudioStream::EmptyBuffer()
 			m_stretch_worker->epoch.fetch_add(1, std::memory_order_release);
 		}
 		m_stretch_worker->cv_not_full.notify_all();
+		m_stretch_worker->cv_idle.notify_all();
 	}
 
 	if (IsExpansionEnabled())
@@ -867,6 +869,22 @@ void AudioStream::StopStretchWorkerForTest()
 	{
 		m_stretch_worker->Stop();
 		m_stretch_worker.reset();
+	}
+}
+
+void AudioStream::HoldStretchWorkerForTest(bool hold)
+{
+	if (!m_stretch_worker)
+		return;
+	if (hold)
+	{
+		if (!m_stretch_worker->test_hold_lock.owns_lock())
+			m_stretch_worker->test_hold_lock = std::unique_lock<std::mutex>(m_stretch_worker->process_mutex);
+	}
+	else
+	{
+		if (m_stretch_worker->test_hold_lock.owns_lock())
+			m_stretch_worker->test_hold_lock.unlock();
 	}
 }
 #endif
