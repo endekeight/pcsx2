@@ -4,7 +4,7 @@
 #pragma once
 
 #ifndef SPU2_NEON_MIX
-#define SPU2_NEON_MIX 0
+#define SPU2_NEON_MIX 1
 #endif
 
 #if SPU2_NEON_MIX && (defined(__aarch64__) || defined(_M_ARM64))
