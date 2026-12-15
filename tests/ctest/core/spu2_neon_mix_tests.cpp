@@ -107,6 +107,21 @@ namespace
 		ASSERT_EQ(a.Value, b.Value) << label;
 		ASSERT_EQ(a.Phase, b.Phase) << label;
 	}
+
+	s32 WrapMulShift15(s32 a, s32 b)
+	{
+		return static_cast<s32>(static_cast<u32>(a) * static_cast<u32>(b)) >> 15;
+	}
+
+	s32 InterpolateVoiceWrapOracle(const s32 decode_fifo[32], u32 dec_pos_read, int phase)
+	{
+		s32 out = 0;
+		for (int i = 0; i < 4; i++)
+		{
+			out += WrapMulShift15(interpTable[phase][i], decode_fifo[(dec_pos_read + i) % 32]);
+		}
+		return out;
+	}
 } // namespace
 
 TEST(Spu2NeonMix, InterpolateVoice_AllPhasesAndWrap)
@@ -162,9 +177,11 @@ TEST(Spu2NeonMix, InterpolateVoice_ExtremeSamples)
 	{
 		for (int phase = 0; phase < 256; phase++)
 		{
-			EXPECT_EQ(SPU2MixKernels::InterpolateVoiceNeon(fifo, pos, phase),
-				SPU2MixKernels::InterpolateVoiceScalar(fifo, pos, phase))
-				<< "pos=" << pos << " phase=" << phase;
+			const s32 neon = SPU2MixKernels::InterpolateVoiceNeon(fifo, pos, phase);
+			const s32 scalar = SPU2MixKernels::InterpolateVoiceScalar(fifo, pos, phase);
+			const s32 wrap = InterpolateVoiceWrapOracle(fifo, pos, phase);
+			EXPECT_EQ(neon, scalar) << "pos=" << pos << " phase=" << phase;
+			EXPECT_EQ(neon, wrap) << "pos=" << pos << " phase=" << phase;
 		}
 	}
 #endif
@@ -201,6 +218,8 @@ TEST(Spu2NeonMix, ApplyVolume_StereoAndOverflow)
 		const StereoOut32 scalar = SPU2MixKernels::ApplyVolumeScalar(in, c.vol_left, c.vol_right);
 		EXPECT_EQ(neon.Left, scalar.Left);
 		EXPECT_EQ(neon.Right, scalar.Right);
+		EXPECT_EQ(neon.Left, WrapMulShift15(c.vol_left, c.left));
+		EXPECT_EQ(neon.Right, WrapMulShift15(c.vol_right, c.right));
 	}
 
 	std::mt19937 rng(0x87654321u);
@@ -288,6 +307,51 @@ TEST(Spu2NeonMix, AdsrInline_FullEnvelopeAndAllShifts)
 					const bool r_ship = ship.Calculate(0);
 					AssertAdsrMatch(ref, def, r_ref, r_def, "shift-deferred");
 					AssertAdsrMatch(ref, ship, r_ref, r_ship, "shift-shipping");
+					if (!r_ref)
+					{
+						break;
+					}
+				}
+
+				// Seed Counter so the very next tick overflows (>= 0x8000) and run 4 ticks through it.
+				V_ADSR ov_ref = MakeAdsrConfig(shift, shift & 15, shift, shift, exp != 0, exp != 0, decr != 0, exp != 0, 8);
+				if (decr != 0)
+				{
+					ov_ref.Phase = V_ADSR::PHASE_SUSTAIN;
+					ov_ref.Value = 0x6800;
+				}
+				else
+				{
+					ov_ref.Value = 0x6500;
+				}
+				const auto& ov_phase = ov_ref.CachedPhases.at(ov_ref.Phase);
+				u32 counter_inc = 0x8000 >> std::max(0, static_cast<int>(ov_phase.Shift) - 11);
+				if (ov_phase.Exp && !ov_phase.Decr && ov_ref.Value > 0x6000)
+				{
+					counter_inc >>= 2;
+				}
+				counter_inc = std::max<u32>(1, counter_inc);
+				ov_ref.Counter = 0x8000u - counter_inc;
+				const s32 initial_value = ov_ref.Value;
+
+				V_ADSR ov_def = ov_ref;
+				V_ADSR ov_ship = ov_ref;
+				for (int tick = 0; tick < 4; tick++)
+				{
+					if (ov_ref.Phase == V_ADSR::PHASE_STOPPED)
+					{
+						break;
+					}
+					const bool r_ref = ReferenceAdsrCalculate(ov_ref);
+					const bool r_def = SPU2MixKernels::CalculateAdsrDeferred(ov_def);
+					const bool r_ship = ov_ship.Calculate(0);
+					AssertAdsrMatch(ov_ref, ov_def, r_ref, r_def, "overflow-deferred");
+					AssertAdsrMatch(ov_ref, ov_ship, r_ref, r_ship, "overflow-shipping");
+					if (tick == 0)
+					{
+						EXPECT_NE(ov_ref.Value, initial_value)
+							<< "shift=" << static_cast<int>(shift) << " exp=" << exp << " decr=" << decr;
+					}
 					if (!r_ref)
 					{
 						break;

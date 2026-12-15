@@ -117,10 +117,22 @@ protected:
 
 	using SampleReader = void (*)(SampleType* dest, const SampleType* src, u32 num_frames);
 
+#if SPU2_NEON_MIX
+	// Layout guard: forces a link error if a subclass is compiled with a different SPU2_NEON_MIX value.
+	struct StretchWorkerLayoutTag
+	{
+	};
+	AudioStream(u32 sample_rate, const AudioStreamParameters& parameters, StretchWorkerLayoutTag = {});
+#else
 	AudioStream(u32 sample_rate, const AudioStreamParameters& parameters);
+#endif
 	void BaseInitialize(SampleReader sample_reader, bool stretch_enabled);
 
 	void ReadFrames(SampleType* samples, u32 num_frames);
+#if SPU2_NEON_MIX
+	void WaitForStretchWorkerIdleForTest();
+	void StopStretchWorkerForTest();
+#endif
 
 	template <AudioExpansionMode mode, ReadChannel c0 = READ_CHANNEL_NONE, ReadChannel c1 = READ_CHANNEL_NONE,
 		ReadChannel c2 = READ_CHANNEL_NONE, ReadChannel c3 = READ_CHANNEL_NONE, ReadChannel c4 = READ_CHANNEL_NONE,

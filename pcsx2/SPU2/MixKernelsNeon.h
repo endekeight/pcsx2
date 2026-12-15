@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 #if defined(__aarch64__) || defined(_M_ARM64)
@@ -106,6 +107,9 @@ namespace SPU2MixKernels
 		const int32x4_t shifted = vshrq_n_s32(prod, 15);
 		return vaddvq_s32(shifted);
 	}
+
+	static_assert(offsetof(StereoOut32, Right) == offsetof(StereoOut32, Left) + sizeof(s32),
+		"StereoOut32::Left and Right must be contiguous s32 fields");
 
 	static __forceinline StereoOut32 ApplyVolumeNeon(const StereoOut32& data, s32 vol_left, s32 vol_right)
 	{

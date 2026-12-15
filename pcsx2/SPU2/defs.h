@@ -235,11 +235,12 @@ namespace SPU2MixKernels
 	__forceinline_odr bool CalculateAdsrDeferred(V_ADSR& adsr);
 } // namespace SPU2MixKernels
 
-inline bool V_ADSR::Calculate(int voiceidx)
+inline bool V_ADSR::Calculate(int)
 {
 	return SPU2MixKernels::CalculateAdsrDeferred(*this);
 }
 
+// Must stay below V_ADSR and StereoOut32 because MixKernelsNeon.h uses both.
 #include "SPU2/MixKernelsNeon.h"
 #endif
 

@@ -57,6 +57,7 @@ AudioStream::DeviceInfo::~DeviceInfo() = default;
 struct AudioStream::StretchWorker
 {
 	static constexpr u32 QUEUE_CAPACITY_CHUNKS = 64;
+	static_assert((QUEUE_CAPACITY_CHUNKS & (QUEUE_CAPACITY_CHUNKS - 1)) == 0, "QUEUE_CAPACITY_CHUNKS must be a power of two");
 
 	std::vector<SampleType> queue_buffer;
 	std::vector<SampleType> worker_chunk;
@@ -66,20 +67,26 @@ struct AudioStream::StretchWorker
 	u32 tail = 0;
 	u32 count = 0;
 	bool stop = false;
+	bool processing = false;
 	std::atomic<u64> epoch{0};
 	std::mutex queue_mutex;
 	std::condition_variable cv_not_empty;
 	std::condition_variable cv_not_full;
+	std::condition_variable cv_idle;
 	std::mutex process_mutex;
 	Threading::Thread thread;
 
-	StretchWorker(AudioStream& owner, u32 channels)
+	explicit StretchWorker(u32 channels)
 		: chunk_samples(CHUNK_SIZE * channels)
 	{
 		queue_buffer.resize(QUEUE_CAPACITY_CHUNKS * chunk_samples);
 		worker_chunk.resize(chunk_samples);
 		receive_buffer.resize(chunk_samples);
-		thread.Start([this, &owner]() { ThreadLoop(owner); });
+	}
+
+	bool Start(AudioStream& owner)
+	{
+		return thread.Start([this, &owner]() { ThreadLoop(owner); });
 	}
 
 	void Stop()
@@ -90,8 +97,18 @@ struct AudioStream::StretchWorker
 		}
 		cv_not_empty.notify_all();
 		cv_not_full.notify_all();
+		cv_idle.notify_all();
 		if (thread.Joinable())
 			thread.Join();
+	}
+
+	void WaitForIdle()
+	{
+		{
+			std::unique_lock<std::mutex> lock(queue_mutex);
+			cv_idle.wait(lock, [this]() { return (count == 0 && !processing) || stop; });
+		}
+		std::lock_guard<std::mutex> process_lock(process_mutex);
 	}
 
 	void Enqueue(const SampleType* block)
@@ -124,21 +141,32 @@ struct AudioStream::StretchWorker
 				std::memcpy(worker_chunk.data(), &queue_buffer[head * chunk_samples], chunk_samples * sizeof(SampleType));
 				head = (head + 1) & (QUEUE_CAPACITY_CHUNKS - 1);
 				count--;
+				processing = true;
 				chunk_epoch = epoch.load(std::memory_order_acquire);
 			}
 			cv_not_full.notify_one();
 
-			std::lock_guard<std::mutex> process_lock(process_mutex);
-			if (chunk_epoch != epoch.load(std::memory_order_acquire))
-				continue;
+			{
+				std::lock_guard<std::mutex> process_lock(process_mutex);
+				if (chunk_epoch == epoch.load(std::memory_order_acquire))
+					owner.StretchWriteBlock(worker_chunk.data());
+			}
 
-			owner.StretchWriteBlock(worker_chunk.data());
+			{
+				std::lock_guard<std::mutex> lock(queue_mutex);
+				processing = false;
+			}
+			cv_idle.notify_all();
 		}
 	}
 };
 #endif
 
+#if SPU2_NEON_MIX
+AudioStream::AudioStream(u32 sample_rate, const AudioStreamParameters& parameters, StretchWorkerLayoutTag)
+#else
 AudioStream::AudioStream(u32 sample_rate, const AudioStreamParameters& parameters)
+#endif
 	: m_sample_rate(sample_rate)
 	, m_parameters(parameters)
 	, m_internal_channels(s_expansion_channel_count[static_cast<size_t>(parameters.expansion_mode)].first)
@@ -733,10 +761,12 @@ void AudioStream::WriteChunk(const SampleType* chunk)
 		if (m_expand_output_buffer)
 		{
 			const SampleType* block = m_expand_output_buffer + m_expand_buffer_pos * m_internal_channels;
+			if (C18_EXEC_WEIGHT)
+				c18_counts[C18_AUDIO_STRETCH]++;
 			if (IsStretchEnabled() && m_stretch_worker)
 				m_stretch_worker->Enqueue(block);
 			else
-				InternalWriteFrames(block, CHUNK_SIZE);
+				StretchWriteBlock(block);
 		}
 
 		// Decode the next block if we buffered enough.
@@ -749,6 +779,8 @@ void AudioStream::WriteChunk(const SampleType* chunk)
 	}
 	else
 	{
+		if (C18_EXEC_WEIGHT)
+			c18_counts[C18_AUDIO_STRETCH]++;
 		if (m_stretch_worker)
 			m_stretch_worker->Enqueue(chunk);
 		else
@@ -813,9 +845,31 @@ void AudioStream::StretchAllocate()
 	m_staging_buffer_pos = 0;
 
 #if SPU2_NEON_MIX
-	m_stretch_worker = std::make_unique<StretchWorker>(*this, m_internal_channels);
+	m_stretch_worker = std::make_unique<StretchWorker>(m_internal_channels);
+	if (!m_stretch_worker->Start(*this))
+	{
+		Console.Error("AudioStream: failed to start stretch worker thread, falling back to synchronous stretching.");
+		m_stretch_worker.reset();
+	}
 #endif
 }
+
+#if SPU2_NEON_MIX
+void AudioStream::WaitForStretchWorkerIdleForTest()
+{
+	if (m_stretch_worker)
+		m_stretch_worker->WaitForIdle();
+}
+
+void AudioStream::StopStretchWorkerForTest()
+{
+	if (m_stretch_worker)
+	{
+		m_stretch_worker->Stop();
+		m_stretch_worker.reset();
+	}
+}
+#endif
 
 void AudioStream::StretchDestroy()
 {
@@ -831,7 +885,9 @@ void AudioStream::StretchDestroy()
 
 void AudioStream::StretchWriteBlock(const float* block)
 {
+#if !SPU2_NEON_MIX
 	if (C18_EXEC_WEIGHT) c18_counts[C18_AUDIO_STRETCH]++;
+#endif
 	if (IsStretchEnabled())
 	{
 		m_soundtouch->putSamples(block, CHUNK_SIZE);

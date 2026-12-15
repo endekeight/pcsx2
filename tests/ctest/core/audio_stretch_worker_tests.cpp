@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -32,6 +33,18 @@ namespace
 		{
 			ReadFrames(out, num_frames);
 		}
+
+#if SPU2_NEON_MIX
+		void WaitForIdle()
+		{
+			WaitForStretchWorkerIdleForTest();
+		}
+
+		void StopWorker()
+		{
+			StopStretchWorkerForTest();
+		}
+#endif
 	};
 
 	AudioStreamParameters MakeDefaultParams()
@@ -80,6 +93,43 @@ namespace
 			chunk[i * AudioStream::NUM_INPUT_CHANNELS + 1] = val;
 		}
 	}
+
+#if SPU2_NEON_MIX
+	void FillStereoChunk(AudioStream::SampleType* chunk, u32 start_frame)
+	{
+		for (u32 i = 0; i < AudioStream::CHUNK_SIZE; i++)
+		{
+			const u32 idx = start_frame + i;
+			const float left = static_cast<float>(idx) * 1e-4f;
+			const float right = -static_cast<float>(idx) * 1e-4f + 0.25f * std::sin(static_cast<float>(idx) * 0.05f);
+			chunk[i * AudioStream::NUM_INPUT_CHANNELS + 0] = left;
+			chunk[i * AudioStream::NUM_INPUT_CHANNELS + 1] = right;
+		}
+	}
+
+	void AssertStreamsBitIdentical(TestAudioStream& worker_stream, TestAudioStream& sync_stream)
+	{
+		const u32 buffered_a = worker_stream.GetBufferedFramesRelaxed();
+		const u32 buffered_b = sync_stream.GetBufferedFramesRelaxed();
+		ASSERT_GT(buffered_a, 0u);
+		ASSERT_EQ(buffered_a, buffered_b);
+
+		std::vector<AudioStream::SampleType> out_a(buffered_a * AudioStream::NUM_INPUT_CHANNELS);
+		std::vector<AudioStream::SampleType> out_b(buffered_b * AudioStream::NUM_INPUT_CHANNELS);
+		worker_stream.PullFrames(out_a.data(), buffered_a);
+		sync_stream.PullFrames(out_b.data(), buffered_b);
+
+		for (size_t i = 0; i < out_a.size(); i++)
+		{
+			if (std::memcmp(&out_a[i], &out_b[i], sizeof(AudioStream::SampleType)) != 0)
+			{
+				FAIL() << "First differing sample at index " << i << " (frame " << (i / AudioStream::NUM_INPUT_CHANNELS)
+					   << ", ch " << (i % AudioStream::NUM_INPUT_CHANNELS) << "): worker=" << out_a[i]
+					   << " sync=" << out_b[i];
+			}
+		}
+	}
+#endif
 } // namespace
 
 TEST(AudioStretchWorker, SynchronousPathUnchangedWhenFlagOff)
@@ -129,54 +179,25 @@ TEST(AudioStretchWorker, FramesArriveInOrderAtUnityTempo)
 	GTEST_SKIP() << "SPU2_NEON_MIX is 0";
 #else
 	RunWithTimeout("AudioStretchWorker.FramesArriveInOrderAtUnityTempo", []() {
-		TestAudioStream stream(48000, MakeDefaultParams(), true);
-		stream.SetNominalRate(1.0f);
+		TestAudioStream stream_a(48000, MakeDefaultParams(), true);
+		TestAudioStream stream_b(48000, MakeDefaultParams(), true);
+		stream_b.StopWorker();
+
+		stream_a.SetNominalRate(1.0f);
+		stream_b.SetNominalRate(1.0f);
 
 		constexpr u32 total_chunks = 200;
-		constexpr u32 total_frames = total_chunks * AudioStream::CHUNK_SIZE;
 		std::vector<AudioStream::SampleType> chunk(AudioStream::CHUNK_SIZE * AudioStream::NUM_INPUT_CHANNELS);
 
 		for (u32 c = 0; c < total_chunks; c++)
 		{
-			FillRampChunk(chunk.data(), c * AudioStream::CHUNK_SIZE);
-			stream.WriteChunk(chunk.data());
+			FillStereoChunk(chunk.data(), c * AudioStream::CHUNK_SIZE);
+			stream_a.WriteChunk(chunk.data());
+			stream_b.WriteChunk(chunk.data());
 		}
 
-		// Wait for the worker to process the queued chunks.
-		u32 prev_buffered = 0;
-		u32 stable_iters = 0;
-		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-		while (std::chrono::steady_clock::now() < deadline)
-		{
-			const u32 cur = stream.GetBufferedFramesRelaxed();
-			if (cur > 0 && cur == prev_buffered)
-			{
-				stable_iters++;
-				if (stable_iters >= 10)
-					break;
-			}
-			else
-			{
-				stable_iters = 0;
-				prev_buffered = cur;
-			}
-			std::this_thread::sleep_for(std::chrono::milliseconds(5));
-		}
-
-		const u32 buffered = stream.GetBufferedFramesRelaxed();
-		ASSERT_GT(buffered, 0u);
-		EXPECT_LE(buffered, total_frames);
-
-		std::vector<AudioStream::SampleType> out(buffered * AudioStream::NUM_INPUT_CHANNELS);
-		stream.PullFrames(out.data(), buffered);
-
-		bool has_nonzero = false;
-		for (u32 i = 0; i < buffered; i++)
-		{
-			if (std::fabs(out[i * 2]) > 0.0f)
-				has_nonzero = true;
-		}
-		EXPECT_TRUE(has_nonzero);
+		stream_a.WaitForIdle();
+		AssertStreamsBitIdentical(stream_a, stream_b);
 	});
 #endif
 }
@@ -187,24 +208,61 @@ TEST(AudioStretchWorker, QueueFullBlocksWithoutDropping)
 	GTEST_SKIP() << "SPU2_NEON_MIX is 0";
 #else
 	RunWithTimeout("AudioStretchWorker.QueueFullBlocksWithoutDropping", []() {
-		TestAudioStream stream(48000, MakeDefaultParams(), true);
-		stream.SetNominalRate(1.0f);
+		// AllocateBuffer() sizes m_buffer_size = GetAlignedBufferSize((buffer_ms * 16 * 48000) / 1000).
+		// With buffer_ms = 200, m_buffer_size = 153600 frames (> 9x the 256 * 64 = 16384 input frames),
+		// so InternalWriteFrames never drops or triggers StretchOverrun().
+		AudioStreamParameters params = MakeDefaultParams();
+		params.buffer_ms = 200;
+
+		TestAudioStream stream_a(48000, params, true);
+		TestAudioStream stream_b(48000, params, true);
+		stream_b.StopWorker();
+
+		stream_a.SetNominalRate(1.0f);
+		stream_b.SetNominalRate(1.0f);
 
 		constexpr u32 total_chunks = 256;
 		std::vector<AudioStream::SampleType> chunk(AudioStream::CHUNK_SIZE * AudioStream::NUM_INPUT_CHANNELS);
 
 		for (u32 c = 0; c < total_chunks; c++)
 		{
-			FillRampChunk(chunk.data(), c * AudioStream::CHUNK_SIZE);
+			FillStereoChunk(chunk.data(), c * AudioStream::CHUNK_SIZE);
+			stream_a.WriteChunk(chunk.data());
+			stream_b.WriteChunk(chunk.data());
+		}
+
+		stream_a.WaitForIdle();
+		AssertStreamsBitIdentical(stream_a, stream_b);
+	});
+#endif
+}
+
+TEST(AudioStretchWorker, UnderrunThenRecovery)
+{
+#if !SPU2_NEON_MIX
+	GTEST_SKIP() << "SPU2_NEON_MIX is 0";
+#else
+	RunWithTimeout("AudioStretchWorker.UnderrunThenRecovery", []() {
+		TestAudioStream stream(48000, MakeDefaultParams(), true);
+		stream.SetNominalRate(1.0f);
+
+		// Read more frames than are buffered to trigger StretchUnderrun().
+		constexpr u32 underrun_frames = 512;
+		std::vector<AudioStream::SampleType> out(underrun_frames * AudioStream::NUM_INPUT_CHANNELS);
+		stream.PullFrames(out.data(), underrun_frames);
+
+		const u32 before = stream.GetBufferedFramesRelaxed();
+		std::vector<AudioStream::SampleType> chunk(AudioStream::CHUNK_SIZE * AudioStream::NUM_INPUT_CHANNELS);
+		for (u32 c = 0; c < 50; c++)
+		{
+			FillStereoChunk(chunk.data(), c * AudioStream::CHUNK_SIZE);
 			stream.WriteChunk(chunk.data());
 		}
 
-		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-		while (std::chrono::steady_clock::now() < deadline && stream.GetBufferedFramesRelaxed() == 0)
-			std::this_thread::sleep_for(std::chrono::milliseconds(5));
-
-		const u32 buffered = stream.GetBufferedFramesRelaxed();
-		EXPECT_GT(buffered, 0u);
+		stream.WaitForIdle();
+		const u32 after = stream.GetBufferedFramesRelaxed();
+		EXPECT_GT(after, before);
+		EXPECT_LE(after, before + 50 * AudioStream::CHUNK_SIZE);
 	});
 #endif
 }
@@ -251,24 +309,34 @@ TEST(AudioStretchWorker, SetStretchEnabledToggleDuringWrites)
 			}
 		};
 
+		auto drain_phase = [&](bool expected_stretch) {
+			if (expected_stretch)
+				stream.WaitForIdle();
+			EXPECT_EQ(stream.IsStretchEnabled(), expected_stretch);
+			const u32 avail = stream.GetBufferedFramesRelaxed();
+			if (avail > 0)
+			{
+				std::vector<AudioStream::SampleType> out(avail * AudioStream::NUM_INPUT_CHANNELS);
+				stream.PullFrames(out.data(), avail);
+			}
+			return avail;
+		};
+
 		write_50(0);
-		stream.SetStretchEnabled(false);
-		EXPECT_FALSE(stream.IsStretchEnabled());
+		const u32 phase1_avail = drain_phase(true);
+		EXPECT_GT(phase1_avail, 0u);
 
+		stream.SetStretchEnabled(false);
 		write_50(50 * AudioStream::CHUNK_SIZE);
-		stream.SetStretchEnabled(true);
-		EXPECT_TRUE(stream.IsStretchEnabled());
+		const u32 phase2_avail = drain_phase(false);
+		EXPECT_GT(phase2_avail, 0u);
 
+		stream.SetStretchEnabled(true);
 		write_50(100 * AudioStream::CHUNK_SIZE);
+		drain_phase(true);
+
 		stream.SetStretchEnabled(false);
 		EXPECT_FALSE(stream.IsStretchEnabled());
-
-		const u32 avail = stream.GetBufferedFramesRelaxed();
-		if (avail > 0)
-		{
-			std::vector<AudioStream::SampleType> out(avail * AudioStream::NUM_INPUT_CHANNELS);
-			stream.PullFrames(out.data(), avail);
-		}
 	});
 #endif
 }
