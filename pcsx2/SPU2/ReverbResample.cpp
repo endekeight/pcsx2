@@ -3,6 +3,9 @@
 
 #include "GS/GSVector.h"
 #include "SPU2/defs.h"
+#if SPU2_NEON_MIX_ACTIVE
+#include "SPU2/MixKernelsNeon.h"
+#endif
 
 MULTI_ISA_UNSHARED_START
 
@@ -50,6 +53,16 @@ static constexpr std::array<s16, 48> filter_down_coefs alignas(32) = {
 	-1,
 };
 
+static_assert([]() constexpr {
+	for (s16 c : filter_down_coefs)
+	{
+		if (c == INT16_MIN)
+			return false;
+	}
+	return true;
+}(),
+	"filter_down_coefs must not contain -32768");
+
 static constexpr std::array<s16, 48> make_up_coefs()
 {
 	std::array<s16, 48> ret = {};
@@ -63,6 +76,16 @@ static constexpr std::array<s16, 48> make_up_coefs()
 }
 
 static constexpr std::array<s16, 48> filter_up_coefs alignas(32) = make_up_coefs();
+
+static_assert([]() constexpr {
+	for (s16 c : filter_up_coefs)
+	{
+		if (c == INT16_MIN)
+			return false;
+	}
+	return true;
+}(),
+	"filter_up_coefs must not contain -32768");
 
 s32 __forceinline ReverbDownsample_reference(V_Core& core, bool right)
 {
@@ -139,7 +162,10 @@ s32 __forceinline ReverbDownsample_sse(V_Core& core, bool right)
 
 s32 ReverbDownsample(V_Core& core, bool right)
 {
-#if _M_SSE >= 0x501
+#if SPU2_NEON_MIX_ACTIVE
+	const int index = (core.RevbSampleBufPos - NUM_TAPS) & 63;
+	return SPU2MixKernels::ReverbDownsampleNeon(core.RevbDownBuf[right], index, filter_down_coefs.data());
+#elif _M_SSE >= 0x501
 	return ReverbDownsample_avx(core, right);
 #else
 	return ReverbDownsample_sse(core, right);
@@ -250,7 +276,10 @@ StereoOut32 __forceinline ReverbUpsample_sse(V_Core& core)
 
 StereoOut32 ReverbUpsample(V_Core& core)
 {
-#if _M_SSE >= 0x501
+#if SPU2_NEON_MIX_ACTIVE
+	const int index = (core.RevbSampleBufPos - NUM_TAPS) & 63;
+	return SPU2MixKernels::ReverbUpsampleNeon(core.RevbUpBuf[0], core.RevbUpBuf[1], index, filter_up_coefs.data());
+#elif _M_SSE >= 0x501
 	return ReverbUpsample_avx(core);
 #else
 	return ReverbUpsample_sse(core);

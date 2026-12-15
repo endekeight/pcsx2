@@ -38,6 +38,7 @@ void V_ADSR::UpdateCache()
 	CachedPhases[PHASE_RELEASE].Target = 0;
 }
 
+#if !SPU2_NEON_MIX_ACTIVE
 bool V_ADSR::Calculate(int voiceidx)
 {
 	pxAssume(Phase != PHASE_STOPPED);
@@ -90,6 +91,7 @@ bool V_ADSR::Calculate(int voiceidx)
 
 	return true;
 }
+#endif
 
 void V_ADSR::Attack()
 {

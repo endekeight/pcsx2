@@ -4,6 +4,9 @@
 #include "Host/AudioStream.h"
 #include "SPU2/Debug.h"
 #include "SPU2/defs.h"
+#if SPU2_NEON_MIX_ACTIVE
+#include "SPU2/MixKernelsNeon.h"
+#endif
 #include "SPU2/spu2.h"
 #include "SPU2/interpolate_table.h"
 
@@ -153,6 +156,7 @@ static __forceinline void GetNextDataBuffered(V_Core& thiscore, uint voiceidx)
 /////////////////////////////////////////////////////////////////////////////////////////
 //                                                                                     //
 
+// Reference copy for tests: SPU2MixKernels::ApplyVolumeScalar in MixKernelsNeon.h.
 static __forceinline s32 ApplyVolume(s32 data, s32 volume)
 {
 	return (volume * data) >> 15;
@@ -160,16 +164,24 @@ static __forceinline s32 ApplyVolume(s32 data, s32 volume)
 
 static __forceinline StereoOut32 ApplyVolume(const StereoOut32& data, const V_VolumeLR& volume)
 {
+#if SPU2_NEON_MIX_ACTIVE
+	return SPU2MixKernels::ApplyVolumeNeon(data, volume.Left, volume.Right);
+#else
 	return StereoOut32(
 		ApplyVolume(data.Left, volume.Left),
 		ApplyVolume(data.Right, volume.Right));
+#endif
 }
 
 static __forceinline StereoOut32 ApplyVolume(const StereoOut32& data, const V_VolumeSlideLR& volume)
 {
+#if SPU2_NEON_MIX_ACTIVE
+	return SPU2MixKernels::ApplyVolumeNeon(data, volume.Left.Value, volume.Right.Value);
+#else
 	return StereoOut32(
 		ApplyVolume(data.Left, volume.Left.Value),
 		ApplyVolume(data.Right, volume.Right.Value));
+#endif
 }
 
 static __forceinline void UpdateBlockHeader(V_Core& thiscore, uint voiceidx)
@@ -285,11 +297,15 @@ static __forceinline void ConsumeSamples(V_Core& thiscore, uint voiceidx)
 	vc.DecPosRead += consumed;
 }
 
+// Reference copy for tests: SPU2MixKernels::InterpolateVoiceScalar in MixKernelsNeon.h.
 static __forceinline s32 GetVoiceValues(V_Core& thiscore, uint voiceidx)
 {
 	V_Voice& vc(thiscore.Voices[voiceidx]);
 
 	int phase = (vc.SP & 0x0ff0) >> 4;
+#if SPU2_NEON_MIX_ACTIVE
+	return SPU2MixKernels::InterpolateVoiceNeon(vc.DecodeFifo, vc.DecPosRead, phase);
+#else
 	s32 out = 0;
 	out += (interpTable[phase][0] * vc.DecodeFifo[(vc.DecPosRead + 0) % 32]) >> 15;
 	out += (interpTable[phase][1] * vc.DecodeFifo[(vc.DecPosRead + 1) % 32]) >> 15;
@@ -297,6 +313,7 @@ static __forceinline s32 GetVoiceValues(V_Core& thiscore, uint voiceidx)
 	out += (interpTable[phase][3] * vc.DecodeFifo[(vc.DecPosRead + 3) % 32]) >> 15;
 
 	return out;
+#endif
 }
 
 // This is Dr. Hell's noise algorithm as implemented in pcsxr

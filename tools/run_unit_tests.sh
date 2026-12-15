@@ -161,6 +161,8 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/tests/ctest/TestStubs.cpp" \
   "$DIR/tests/ctest/core/StubHost.cpp" \
   "$DIR/pcsx2/Patch.cpp" \
+  "$DIR/pcsx2/SPU2/ADSR.cpp" \
+  "$DIR/pcsx2/SPU2/ReverbResample.cpp" \
   "$DIR/pcsx2/GS/GSBlockId.cpp" \
   "$DIR/pcsx2/GS/GSBlock.cpp" \
   "$DIR/pcsx2/GS/GSLocalMemory.cpp" \
@@ -185,6 +187,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/tests/ctest/core/GS/tc_keep_source_tests.cpp" \
   "$DIR/tests/ctest/core/GS/tc_block_id_tests.cpp" \
   "$DIR/tests/ctest/core/GS/gif_fused_layout_tests.cpp" \
+  "$DIR/tests/ctest/core/spu2_neon_mix_tests.cpp" \
   -framework Foundation -framework Cocoa -framework IOKit \
   -o "$BUILD_DIR/core_test"
 
