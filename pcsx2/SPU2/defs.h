@@ -9,6 +9,8 @@
 #include <array>
 #include <cstdio>
 
+#include "SPU2/NeonMixConfig.h"
+
 // --------------------------------------------------------------------------------------
 //  SPU2 Register Table LUT
 // --------------------------------------------------------------------------------------
@@ -226,6 +228,21 @@ public:
 	void Attack();
 	void Release();
 };
+
+#if SPU2_NEON_MIX_ACTIVE
+namespace SPU2MixKernels
+{
+	__forceinline_odr bool CalculateAdsrDeferred(V_ADSR& adsr);
+} // namespace SPU2MixKernels
+
+inline bool V_ADSR::Calculate(int)
+{
+	return SPU2MixKernels::CalculateAdsrDeferred(*this);
+}
+
+// Must stay below V_ADSR and StereoOut32 because MixKernelsNeon.h uses both.
+#include "SPU2/MixKernelsNeon.h"
+#endif
 
 
 struct V_Voice
@@ -555,6 +572,8 @@ struct V_Core
 MULTI_ISA_DEF(
 	StereoOut32 ReverbUpsample(V_Core& core);
 	s32 ReverbDownsample(V_Core& core, bool right);
+	StereoOut32 ReverbUpsample_sse(V_Core& core);
+	s32 ReverbDownsample_sse(V_Core& core, bool right);
 )
 
 extern StereoOut32 (*ReverbUpsample)(V_Core& core);

@@ -8,6 +8,8 @@
 #include "pcsx2/Achievements.h"
 #include "pcsx2/vtlb.h"
 #include "pcsx2/R5900.h"
+#include "pcsx2/Host/AudioStream.h"
+#include "common/Error.h"
 
 PageFaultHandler::HandlerResult PageFaultHandler::HandlePageFault(void* exception_pc, void* fault_address, bool is_write)
 {
@@ -121,4 +123,20 @@ long long zip_fread(zip_file*, void*, unsigned long long) { return -1; }
 const char* zip_error_strerror(void*) { return "zip error"; }
 zip_source* zip_source_file_create(const char*, unsigned long long, long long, void*) { return nullptr; }
 void zip_source_free(zip_source*) {}
+}
+
+bool C18_EXEC_WEIGHT = false;
+u64 c18_counts[C18_COUNT_MAX] = {};
+
+std::vector<std::pair<std::string, std::string>> AudioStream::GetCubebDriverNames() { return {}; }
+std::vector<AudioStream::DeviceInfo> AudioStream::GetCubebOutputDevices(const char* driver) { return {}; }
+std::unique_ptr<AudioStream> AudioStream::CreateCubebAudioStream(u32 sample_rate, const AudioStreamParameters& parameters,
+	const char* driver_name, const char* device_name, bool stretch_enabled, Error* error)
+{
+	return nullptr;
+}
+std::unique_ptr<AudioStream> AudioStream::CreateSDLAudioStream(u32 sample_rate, const AudioStreamParameters& parameters,
+	bool stretch_enabled, Error* error)
+{
+	return nullptr;
 }

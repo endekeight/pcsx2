@@ -12,6 +12,8 @@ add_pcsx2_test(core_test
 	GS/auto_flush_arming_tests.cpp
 	GS/kick_autoflush_integration_tests.cpp
 	GS/vertex_bounds_tests.cpp
+	spu2_neon_mix_tests.cpp
+	audio_stretch_worker_tests.cpp
 	MockMemoryInterface.h
 	StubHost.cpp
 )

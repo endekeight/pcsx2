@@ -290,6 +290,8 @@ set(pcsx2SPU2Headers
 	SPU2/defs.h
 	SPU2/Dma.h
 	SPU2/interpolate_table.h
+	SPU2/MixKernelsNeon.h
+	SPU2/NeonMixConfig.h
 	SPU2/spu2.h
 	SPU2/regs.h
 	SPU2/spdif.h
