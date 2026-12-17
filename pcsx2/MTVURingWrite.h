@@ -13,6 +13,7 @@
 template <typename RegsMTVU, typename Regs>
 inline u32 WriteVifUnpackPacket(u32* dst, u32 cmd, const void* vif_slice, u32 vif_copy_size, const Regs& regs, const void* data, u32 size)
 {
+	static_assert(alignof(RegsMTVU) <= alignof(u32), "RegsMTVU must fit u32 ring alignment");
 	u32 pos = 0;
 	dst[pos++] = cmd;
 	std::memcpy(dst + pos, vif_slice, vif_copy_size);

@@ -207,7 +207,7 @@ namespace Threading
 				m_sema.Post();
 		}
 
-		/// Same as NotifyOfWork(), but returns the state found before the notify (measurement builds only).
+		/// Same as NotifyOfWork(), but returns the state found before the notify (used by the MTVU_UNPACK_STATS measurement build).
 		s32 NotifyOfWorkGetOldState()
 		{
 			s32 old = m_state.fetch_add(2, std::memory_order_release);

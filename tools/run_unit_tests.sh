@@ -126,6 +126,7 @@ clang++ -std=c++20 $ARCH_FLAGS -c -DPCSX2_DEBUG -DPCSX2_DEVBUILD \
   "$DIR/pcsx2/vtlbUnmappedPhy.cpp" \
   -o "$BUILD_DIR/vtlbUnmappedPhy.o"
 clang++ -std=c++20 $ARCH_FLAGS \
+  -DMTVU_NOTIFY_ONLY_WHEN_NEEDED=1 \
   -I"$DIR" \
   -I"$DIR/common" \
   -I"$DIR/pcsx2" \

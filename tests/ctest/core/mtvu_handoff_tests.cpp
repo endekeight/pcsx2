@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include "MTVURingWrite.h"
+#include "Vif.h"
 #include "common/Threading.h"
 
 #include <atomic>
@@ -30,8 +31,9 @@ TEST(WorkSemaNotifyIfNeeded, PostsSleepingWorker)
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 	while (!entered.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	ASSERT_TRUE(entered.load(std::memory_order_acquire));
+	if (!entered.load(std::memory_order_acquire)) { ADD_FAILURE() << "worker thread did not start"; sema.NotifyOfWork(); worker.join(); return; }
 
+	// The worker may still be RUNNING_0 here; NotifyOfWorkIfNeeded() never skips at RUNNING_0 or below, so the test still checks the wake-up path.
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	sema.NotifyOfWorkIfNeeded();
 
@@ -120,29 +122,6 @@ TEST(WorkSemaNotifyIfNeeded, StressNoLostWakeup)
 
 #endif
 
-namespace
-{
-	struct TestVIFregisters
-	{
-		u32 cycle;
-		u32 mode;
-		u32 num;
-		u32 mask;
-		u32 itop;
-		u32 top;
-	};
-
-	struct TestVIFregistersMTVU
-	{
-		u32 cycle;
-		u32 mode;
-		u32 num;
-		u32 mask;
-		u32 itop;
-		u32 top;
-	};
-} // namespace
-
 TEST(MTVURingWrite, MatchesSeparateWrites)
 {
 	constexpr u32 kBufWords = 4096;
@@ -150,8 +129,11 @@ TEST(MTVURingWrite, MatchesSeparateWrites)
 	constexpr u32 kDataSizes[] = {0, 1, 3, 4, 16, 63, 64, 70, 1024};
 	constexpr u32 kSliceSizes[] = {30, 32};
 
-	TestVIFregisters regs{};
-	regs.cycle = 0x01020304u;
+	VIFregisters regs{};
+	regs.cycle.cl = 0x12;
+	regs.cycle.wl = 0x34;
+	regs.cycle.pad[0] = 0x56;
+	regs.cycle.pad[1] = 0x78;
 	regs.mode = 2u;
 	regs.num = 16u;
 	regs.mask = 0xAABBCCDDu;
@@ -176,21 +158,21 @@ TEST(MTVURingWrite, MatchesSeparateWrites)
 			std::memset(buf_lean.data(), 0xA5, buf_lean.size() * sizeof(u32));
 			std::memset(buf_ref.data(), 0xA5, buf_ref.size() * sizeof(u32));
 
-			const u32 words_lean = WriteVifUnpackPacket<TestVIFregistersMTVU>(
+			const u32 words_lean = WriteVifUnpackPacket<VIFregistersMTVU>(
 				buf_lean.data(), kCmd, slice.data(), slice_size, regs, data.data(), size);
 
 			u32 pos = 0;
 			buf_ref[pos++] = kCmd;
 			std::memcpy(buf_ref.data() + pos, slice.data(), slice_size);
 			pos += (slice_size + 3) >> 2;
-			TestVIFregistersMTVU* r = reinterpret_cast<TestVIFregistersMTVU*>(buf_ref.data() + pos);
+			VIFregistersMTVU* r = reinterpret_cast<VIFregistersMTVU*>(buf_ref.data() + pos);
 			r->cycle = regs.cycle;
 			r->mode = regs.mode;
 			r->num = regs.num;
 			r->mask = regs.mask;
 			r->top = regs.top;
 			r->itop = regs.itop;
-			pos += (sizeof(TestVIFregistersMTVU) + 3) >> 2;
+			pos += (sizeof(VIFregistersMTVU) + 3) >> 2;
 			buf_ref[pos++] = size;
 			std::memcpy(buf_ref.data() + pos, data.data(), size);
 			pos += (size + 3) >> 2;
