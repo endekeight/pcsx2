@@ -31,7 +31,13 @@ TEST(WorkSemaNotifyIfNeeded, PostsSleepingWorker)
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 	while (!entered.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	if (!entered.load(std::memory_order_acquire)) { ADD_FAILURE() << "worker thread did not start"; sema.NotifyOfWork(); worker.join(); return; }
+	if (!entered.load(std::memory_order_acquire))
+	{
+		ADD_FAILURE() << "worker thread did not start";
+		sema.NotifyOfWork();
+		worker.join();
+		return;
+	}
 
 	// The worker may still be RUNNING_0 here; NotifyOfWorkIfNeeded() never skips at RUNNING_0 or below, so the test still checks the wake-up path.
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
