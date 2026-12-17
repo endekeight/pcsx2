@@ -201,6 +201,15 @@ namespace Threading
 				m_sema.Post();
 		}
 
+		/// Same as NotifyOfWork(), but returns the state found before the notify (measurement builds only).
+		s32 NotifyOfWorkGetOldState()
+		{
+			s32 old = m_state.fetch_add(2, std::memory_order_release);
+			if (old == STATE_SLEEPING)
+				m_sema.Post();
+			return old;
+		}
+
 		/// Checks if there's any work in the queue
 		bool CheckForWork();
 		/// Wait for work to be added to the queue

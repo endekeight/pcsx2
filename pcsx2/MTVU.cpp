@@ -4,12 +4,22 @@
 #include "Common.h"
 #include "Gif_Unit.h"
 #include "MTVU.h"
+#include "MTVUStats.h"
 #include "VMManager.h"
 #include "Vif_Dynarec.h"
 
 #include <thread>
 
 VU_Thread vu1Thread;
+
+#if MTVU_UNPACK_STATS
+#include "Counters.h"
+#include "R5900.h"
+
+u64 g_mtvu_stats[MTVUStats::SLOT_COUNT] = {};
+u64 g_mtvu_size_hist[MTVUStats::kSizeBuckets] = {};
+static bool s_mtvu_stats_unpack_notify = false;
+#endif
 
 #define MTVU_ALWAYS_KICK 0
 #define MTVU_SYNC_MODE 0
@@ -211,6 +221,9 @@ void VU_Thread::ExecuteRingBuffer()
 // Should only be called by ReserveSpace()
 __ri void VU_Thread::WaitOnSize(s32 size)
 {
+#if MTVU_UNPACK_STATS
+	bool yielded = false;
+#endif
 	for (;;)
 	{
 		s32 readPos = GetReadPos();
@@ -224,6 +237,14 @@ __ri void VU_Thread::WaitOnSize(s32 size)
 		if (readPos > m_write_pos + size + _4kb)
 			break; // Enough free front space
 		{          // Let MTVU run to free up buffer space
+#if MTVU_UNPACK_STATS
+			if (!yielded)
+			{
+				g_mtvu_stats[MTVUStats::RESERVE_WAITS]++;
+				yielded = true;
+			}
+			g_mtvu_stats[MTVUStats::WAIT_YIELDS]++;
+#endif
 			KickStart();
 			// Locking might trigger a full flush of the ring buffer. Yield
 			// will be more aggressive, and only flush the minimal size.
@@ -238,12 +259,18 @@ __ri void VU_Thread::WaitOnSize(s32 size)
 // to write a continuous 'size * sizeof(u32)' bytes
 void VU_Thread::ReserveSpace(s32 size)
 {
+#if MTVU_UNPACK_STATS
+	g_mtvu_stats[MTVUStats::RESERVE_CALLS]++;
+#endif
 	pxAssert(m_write_pos < buffer_size);
 	pxAssert(size < buffer_size);
 	pxAssert(size > 0);
 
 	if (m_write_pos + size > (buffer_size - 1))
 	{
+#if MTVU_UNPACK_STATS
+		g_mtvu_stats[MTVUStats::RING_WRAPS]++;
+#endif
 		WaitOnSize(1); // Size of MTVU_NULL_PACKET
 		Write(MTVU_NULL_PACKET);
 		// Reset local write pointer/position
@@ -424,7 +451,18 @@ void VU_Thread::Get_MTVUChanges()
 
 void VU_Thread::KickStart()
 {
+#if MTVU_UNPACK_STATS
+	const s32 old = semaEvent.NotifyOfWorkGetOldState();
+	const u32 st = static_cast<u32>(MTVUStats::ClassifyOldState(old));
+	g_mtvu_stats[MTVUStats::NOTIFY_DEAD + st]++;
+	if (s_mtvu_stats_unpack_notify)
+	{
+		g_mtvu_stats[MTVUStats::UNPACK_NOTIFY_DEAD + st]++;
+		s_mtvu_stats_unpack_notify = false;
+	}
+#else
 	semaEvent.NotifyOfWork();
+#endif
 }
 
 bool VU_Thread::IsDone()
@@ -467,6 +505,11 @@ void VU_Thread::ExecuteVU(u32 vu_addr, u32 vif_top, u32 vif_itop, u32 fbrst)
 void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* data, u32 size)
 {
 	MTVU_LOG("MTVU - VifUnpack!");
+#if MTVU_UNPACK_STATS
+	g_mtvu_stats[MTVUStats::UNPACKS]++;
+	g_mtvu_stats[MTVUStats::UNPACK_BYTES] += size;
+	g_mtvu_size_hist[MTVUStats::SizeBucket(size)]++;
+#endif
 	u32 vif_copy_size = (u32)((uptr)&_vif.StructEnd - (uptr)&_vif.tag);
 	ReserveSpace(1 + size_u32(vif_copy_size) + size_u32(sizeof(VIFregistersMTVU)) + 1 + size_u32(size));
 	Write(MTVU_VIF_UNPACK);
@@ -475,6 +518,9 @@ void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* dat
 	Write(size);
 	Write(data, size);
 	CommitWritePos();
+#if MTVU_UNPACK_STATS
+	s_mtvu_stats_unpack_notify = true;
+#endif
 	KickStart();
 }
 
@@ -541,3 +587,78 @@ void VU_Thread::WriteRow(vifStruct& _vif)
 	CommitWritePos();
 	KickStart();
 }
+
+#if MTVU_UNPACK_STATS
+void MTVUStatsTick()
+{
+	static u64 next = 0;
+	static u64 last = 0;
+	static u64 last_frame = 0;
+	static u64 last_counts[MTVUStats::SLOT_COUNT] = {};
+	static u64 last_hist[MTVUStats::kSizeBuckets] = {};
+
+	if (next == 0 || cpuRegs.cycle < last)
+	{
+		last = cpuRegs.cycle;
+		next = cpuRegs.cycle + PS2CLK;
+		last_frame = g_FrameCount;
+		for (u32 i = 0; i < MTVUStats::SLOT_COUNT; ++i)
+			last_counts[i] = g_mtvu_stats[i];
+		for (u32 i = 0; i < MTVUStats::kSizeBuckets; ++i)
+			last_hist[i] = g_mtvu_size_hist[i];
+	}
+	else if (cpuRegs.cycle >= next)
+	{
+		const u64 elapsed = cpuRegs.cycle - last;
+		const u64 fields = static_cast<u64>(g_FrameCount) - last_frame;
+		Console.WriteLn(
+			"C78MTVU: cycles=%llu fields=%llu unpacks=%llu unpack_bytes=%llu "
+			"notify_dead=%llu notify_spinning=%llu notify_sleeping=%llu notify_running0=%llu notify_runningN=%llu "
+			"unpack_notify_dead=%llu unpack_notify_spinning=%llu unpack_notify_sleeping=%llu unpack_notify_running0=%llu unpack_notify_runningN=%llu "
+			"reserve_calls=%llu reserve_waits=%llu wait_yields=%llu ring_wraps=%llu "
+			"hist=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu",
+			static_cast<unsigned long long>(elapsed),
+			static_cast<unsigned long long>(fields),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::UNPACKS] - last_counts[MTVUStats::UNPACKS]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::UNPACK_BYTES] - last_counts[MTVUStats::UNPACK_BYTES]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::NOTIFY_DEAD] - last_counts[MTVUStats::NOTIFY_DEAD]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::NOTIFY_SPINNING] - last_counts[MTVUStats::NOTIFY_SPINNING]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::NOTIFY_SLEEPING] - last_counts[MTVUStats::NOTIFY_SLEEPING]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::NOTIFY_RUNNING0] - last_counts[MTVUStats::NOTIFY_RUNNING0]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::NOTIFY_RUNNINGN] - last_counts[MTVUStats::NOTIFY_RUNNINGN]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::UNPACK_NOTIFY_DEAD] - last_counts[MTVUStats::UNPACK_NOTIFY_DEAD]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::UNPACK_NOTIFY_SPINNING] - last_counts[MTVUStats::UNPACK_NOTIFY_SPINNING]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::UNPACK_NOTIFY_SLEEPING] - last_counts[MTVUStats::UNPACK_NOTIFY_SLEEPING]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::UNPACK_NOTIFY_RUNNING0] - last_counts[MTVUStats::UNPACK_NOTIFY_RUNNING0]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::UNPACK_NOTIFY_RUNNINGN] - last_counts[MTVUStats::UNPACK_NOTIFY_RUNNINGN]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::RESERVE_CALLS] - last_counts[MTVUStats::RESERVE_CALLS]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::RESERVE_WAITS] - last_counts[MTVUStats::RESERVE_WAITS]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::WAIT_YIELDS] - last_counts[MTVUStats::WAIT_YIELDS]),
+			static_cast<unsigned long long>(g_mtvu_stats[MTVUStats::RING_WRAPS] - last_counts[MTVUStats::RING_WRAPS]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[0] - last_hist[0]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[1] - last_hist[1]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[2] - last_hist[2]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[3] - last_hist[3]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[4] - last_hist[4]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[5] - last_hist[5]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[6] - last_hist[6]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[7] - last_hist[7]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[8] - last_hist[8]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[9] - last_hist[9]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[10] - last_hist[10]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[11] - last_hist[11]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[12] - last_hist[12]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[13] - last_hist[13]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[14] - last_hist[14]),
+			static_cast<unsigned long long>(g_mtvu_size_hist[15] - last_hist[15]));
+
+		last = cpuRegs.cycle;
+		next = cpuRegs.cycle + PS2CLK;
+		last_frame = g_FrameCount;
+		for (u32 i = 0; i < MTVUStats::SLOT_COUNT; ++i)
+			last_counts[i] = g_mtvu_stats[i];
+		for (u32 i = 0; i < MTVUStats::kSizeBuckets; ++i)
+			last_hist[i] = g_mtvu_size_hist[i];
+	}
+}
+#endif
