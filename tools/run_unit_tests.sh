@@ -95,6 +95,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/common/CrashHandler.cpp" \
   "$DIR/common/MemoryInterface.cpp" \
   "$DIR/common/ProgressCallback.cpp" \
+  "$DIR/common/Semaphore.cpp" \
   "$DIR/common/SmallString.cpp" \
   "$DIR/common/StringUtil.cpp" \
   "$DIR/common/Timer.cpp" \
@@ -157,6 +158,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/common/CrashHandler.cpp" \
   "$DIR/common/MemoryInterface.cpp" \
   "$DIR/common/ProgressCallback.cpp" \
+  "$DIR/common/Semaphore.cpp" \
   "$DIR/common/SmallString.cpp" \
   "$DIR/common/StringUtil.cpp" \
   "$DIR/common/Timer.cpp" \
@@ -215,6 +217,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/tests/ctest/core/spu2_neon_mix_tests.cpp" \
   "$DIR/tests/ctest/core/audio_stretch_worker_tests.cpp" \
   "$DIR/tests/ctest/core/mtvu_stats_tests.cpp" \
+  "$DIR/tests/ctest/core/mtvu_handoff_tests.cpp" \
   -framework Foundation -framework Cocoa -framework IOKit \
   -o "$BUILD_DIR/core_test"
 

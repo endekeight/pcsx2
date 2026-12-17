@@ -15,6 +15,7 @@ add_pcsx2_test(core_test
 	spu2_neon_mix_tests.cpp
 	audio_stretch_worker_tests.cpp
 	mtvu_stats_tests.cpp
+	mtvu_handoff_tests.cpp
 	MockMemoryInterface.h
 	StubHost.cpp
 )

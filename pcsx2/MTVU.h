@@ -19,6 +19,11 @@
 #define MTVU_SPLIT_RING_LINES 1
 #endif
 
+// C78 M3: writes a VIF unpack's ring header with one write-position update; the ring format is unchanged.
+#ifndef MTVU_UNPACK_LEAN_WRITE
+#define MTVU_UNPACK_LEAN_WRITE 0
+#endif
+
 #if MTVU_SPLIT_RING_LINES
 #include <cstddef>
 #endif
