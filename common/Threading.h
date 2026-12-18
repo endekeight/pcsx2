@@ -17,7 +17,7 @@
 // C78 M1: lets the threaded VU1's hand-off skip the notify's read-modify-write when the worker already has work pending.
 // Every translation unit must see the same value; change it here only.
 #ifndef MTVU_NOTIFY_ONLY_WHEN_NEEDED
-#define MTVU_NOTIFY_ONLY_WHEN_NEEDED 0
+#define MTVU_NOTIFY_ONLY_WHEN_NEEDED 1
 #endif
 
 namespace Threading
