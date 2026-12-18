@@ -14,7 +14,6 @@ add_pcsx2_test(core_test
 	GS/vertex_bounds_tests.cpp
 	spu2_neon_mix_tests.cpp
 	audio_stretch_worker_tests.cpp
-	mtvu_stats_tests.cpp
 	mtvu_handoff_tests.cpp
 	MockMemoryInterface.h
 	StubHost.cpp

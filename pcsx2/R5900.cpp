@@ -12,7 +12,6 @@
 #include "VUmicro.h"
 #include "COP0.h"
 #include "MTVU.h"
-#include "MTVUStats.h"
 #include "VMManager.h"
 
 #include "Hardware.h"
@@ -551,10 +550,6 @@ __fi void _cpuEventTest_Shared()
 			c71_counts[C71_QWC_MAX] = 0;
 		}
 	}
-#endif
-
-#if MTVU_UNPACK_STATS
-	MTVUStatsTick();
 #endif
 
 	eeEventTestIsActive = true;

@@ -207,15 +207,6 @@ namespace Threading
 				m_sema.Post();
 		}
 
-		/// Same as NotifyOfWork(), but returns the state found before the notify (used by the MTVU_UNPACK_STATS measurement build).
-		s32 NotifyOfWorkGetOldState()
-		{
-			s32 old = m_state.fetch_add(2, std::memory_order_release);
-			if (old == STATE_SLEEPING)
-				m_sema.Post();
-			return old;
-		}
-
 #if MTVU_NOTIFY_ONLY_WHEN_NEEDED
 		/// Notify the worker of new work, skipping the read-modify-write when the worker already has work pending.
 		/// Only for a worker that waits with WaitForWorkFenced(); the caller must have published its work first.
