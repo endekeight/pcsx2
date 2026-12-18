@@ -119,6 +119,8 @@ public:
 
 #if MTVU_NOTIFY_PER_TRANSFER
 	__fi void FlushKick() { MTVUPendingKick::Flush(semaEvent, m_pending_kick); }
+	// EE thread only; used by the tests.
+	__fi bool HasPendingKick() const { return m_pending_kick; }
 #endif
 
 	// Used for assertions...

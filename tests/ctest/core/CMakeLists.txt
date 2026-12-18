@@ -17,7 +17,7 @@ add_pcsx2_test(core_test
 	mtvu_handoff_tests.cpp
 	mtvu_pending_kick_tests.cpp
 	mtvu_transfer_stats_tests.cpp
-	# mtvu_thread_tests.cpp is built by tools/run_unit_tests.sh because its stubs replace symbols of the full library.
+	# mtvu_thread_tests.cpp and mtvu_thread_flush_tests.cpp are built by tools/run_unit_tests.sh because their stubs replace symbols of the full library.
 	MockMemoryInterface.h
 	StubHost.cpp
 )

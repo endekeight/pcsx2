@@ -272,6 +272,7 @@ for notify_per_transfer in 0 1; do
     "$DIR/pcsx2/Vif_Transfer.cpp" \
     "$DIR/tests/ctest/core/mtvu_thread_stubs.cpp" \
     "$DIR/tests/ctest/core/mtvu_thread_tests.cpp" \
+    "$DIR/tests/ctest/core/mtvu_thread_flush_tests.cpp" \
     -framework Foundation -framework Cocoa -framework IOKit \
     -o "$BUILD_DIR/mtvu_thread_test_${notify_per_transfer}"
 
