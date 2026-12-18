@@ -311,3 +311,63 @@ TEST(MTVUTransferStatsTest, UnpackOwnKickIsNotAFlushButAReserveKickIs)
 	EXPECT_EQ(r.c.per_dma.hist[0], 2u);
 	EXPECT_EQ(r.c.unpacks, 2u);
 }
+
+TEST(MTVUTransferStatsTest, ReserveKickFlushesAndOwnKicksDoNot)
+{
+	Recorder r;
+
+	r.BeginTransfer();
+	r.OnUnpack();
+	r.OnKick();
+	r.OnKick();
+	r.OnUnpack();
+	r.OnKick();
+	r.EndTransfer();
+
+	EXPECT_EQ(r.c.per_transfer.flushes[FLUSH_KICK], 1u);
+	EXPECT_EQ(r.c.per_transfer.flushes[FLUSH_BATCH_END], 1u);
+	EXPECT_EQ(r.c.per_transfer.hist[0], 2u);
+	EXPECT_EQ(r.c.per_dma.flushes[FLUSH_KICK], 1u);
+	EXPECT_EQ(r.c.per_dma.flushes[FLUSH_BATCH_END], 1u);
+	EXPECT_EQ(r.c.per_dma.hist[0], 2u);
+	EXPECT_EQ(r.c.unpacks, 2u);
+}
+
+TEST(MTVUTransferStatsTest, KickAfterAnExecuteFlushCountsOnce)
+{
+	Recorder r;
+
+	r.BeginTransfer();
+	r.OnUnpack();
+	r.OnKick();
+	r.FlushAll(FLUSH_EXECUTE);
+	r.OnKick();
+	r.EndTransfer();
+
+	EXPECT_EQ(r.c.per_transfer.flushes[FLUSH_EXECUTE], 1u);
+	EXPECT_EQ(r.c.per_transfer.flushes[FLUSH_KICK], 0u);
+	EXPECT_EQ(r.c.per_transfer.flushes[FLUSH_BATCH_END], 0u);
+	EXPECT_EQ(r.c.per_dma.flushes[FLUSH_EXECUTE], 1u);
+	EXPECT_EQ(r.c.per_dma.flushes[FLUSH_KICK], 0u);
+	EXPECT_EQ(r.c.per_dma.flushes[FLUSH_BATCH_END], 0u);
+}
+
+TEST(MTVUTransferStatsTest, OwnKicksAloneNeverFlush)
+{
+	Recorder r;
+
+	r.BeginTransfer();
+	for (int i = 0; i < 10; ++i)
+	{
+		r.OnUnpack();
+		r.OnKick();
+	}
+	r.EndTransfer();
+
+	EXPECT_EQ(r.c.per_transfer.flushes[FLUSH_KICK], 0u);
+	EXPECT_EQ(r.c.per_transfer.flushes[FLUSH_BATCH_END], 1u);
+	EXPECT_EQ(r.c.per_transfer.hist[4], 1u);
+	EXPECT_EQ(r.c.per_dma.flushes[FLUSH_KICK], 0u);
+	EXPECT_EQ(r.c.per_dma.flushes[FLUSH_BATCH_END], 1u);
+	EXPECT_EQ(r.c.per_dma.hist[4], 1u);
+}
