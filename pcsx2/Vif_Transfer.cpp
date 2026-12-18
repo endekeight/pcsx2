@@ -134,12 +134,5 @@ bool VIF1transfer(u32 *data, int size, bool TTE) {
 	c71_counts[C71_VIF1_TRANSFER_CALLS]++;
 	c71_counts[C71_VIF1_TRANSFER_WORDS] += size;
 #endif
-#if MTVU_TRANSFER_STATS
-	g_mtvu_transfer_stats.BeginTransfer();
-	const bool ret = vifTransfer<1>(data, size, TTE);
-	g_mtvu_transfer_stats.EndTransfer();
-	return ret;
-#else
 	return vifTransfer<1>(data, size, TTE);
-#endif
 }

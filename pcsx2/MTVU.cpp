@@ -4,10 +4,6 @@
 #include "Common.h"
 #include "Gif_Unit.h"
 #include "MTVU.h"
-#if MTVU_TRANSFER_STATS
-#include "Counters.h"
-#include "R5900.h"
-#endif
 #if MTVU_UNPACK_LEAN_WRITE
 #include "MTVURingWrite.h"
 #endif
@@ -17,11 +13,6 @@
 #include <thread>
 
 VU_Thread vu1Thread;
-
-#if MTVU_TRANSFER_STATS
-MTVUTransferStats::Recorder g_mtvu_transfer_stats;
-static MTVUTransferStats::ReportWindow s_transfer_stats_window;
-#endif
 
 #define MTVU_ALWAYS_KICK 0
 #define MTVU_SYNC_MODE 0
@@ -63,10 +54,6 @@ bool SaveStateBase::mtvuFreeze()
 	pxAssert(vu1Thread.IsDone());
 	if (!IsSaving())
 	{
-#if MTVU_TRANSFER_STATS
-		s_transfer_stats_window.Invalidate();
-		Console.WriteLn("C167LOAD: counter window restarted by a save-state load at frame %u", g_FrameCount);
-#endif
 		vu1Thread.Reset();
 		vu1Thread.WriteCol(vif1);
 		vu1Thread.WriteRow(vif1);
@@ -247,9 +234,6 @@ __ri void VU_Thread::WaitOnSize(s32 size)
 		if (readPos > m_write_pos + size + _4kb)
 			break; // Enough free front space
 		{          // Let MTVU run to free up buffer space
-#if MTVU_TRANSFER_STATS
-			g_mtvu_transfer_stats.FlushAll(MTVUTransferStats::FLUSH_RING_WAIT);
-#endif
 			KickStart();
 			// Locking might trigger a full flush of the ring buffer. Yield
 			// will be more aggressive, and only flush the minimal size.
@@ -450,9 +434,6 @@ void VU_Thread::Get_MTVUChanges()
 
 void VU_Thread::KickStart()
 {
-#if MTVU_TRANSFER_STATS
-	g_mtvu_transfer_stats.OnKick();
-#endif
 #if MTVU_NOTIFY_PER_TRANSFER
 	MTVUPendingKick::Kick(semaEvent, m_pending_kick);
 #else
@@ -472,9 +453,6 @@ bool VU_Thread::IsDone()
 void VU_Thread::WaitVU()
 {
 	MTVU_LOG("MTVU - WaitVU!");
-#if MTVU_TRANSFER_STATS
-	g_mtvu_transfer_stats.OnWaitVU();
-#endif
 #if MTVU_NOTIFY_PER_TRANSFER
 	MTVUPendingKick::WaitForEmpty(semaEvent, m_pending_kick);
 #else
@@ -494,9 +472,6 @@ void VU_Thread::ExecuteVU(u32 vu_addr, u32 vif_top, u32 vif_itop, u32 fbrst)
 	Write(fbrst);
 	CommitWritePos();
 	gifUnit.TransferGSPacketData(GIF_TRANS_MTVU, NULL, 0);
-#if MTVU_TRANSFER_STATS
-	g_mtvu_transfer_stats.FlushAll(MTVUTransferStats::FLUSH_EXECUTE);
-#endif
 	KickStart();
 	u32 cycles = std::max(Get_vuCycles(), 4u);
 	u32 skip_cycles = std::min(cycles, 3000u);
@@ -526,9 +501,6 @@ void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* dat
 	Write(data, size);
 #endif
 	CommitWritePos();
-#if MTVU_TRANSFER_STATS
-	g_mtvu_transfer_stats.OnUnpack();
-#endif
 #if MTVU_NOTIFY_PER_TRANSFER
 	MTVUPendingKick::Defer(m_pending_kick);
 #else
@@ -599,77 +571,3 @@ void VU_Thread::WriteRow(vifStruct& _vif)
 	CommitWritePos();
 	KickStart();
 }
-
-#if MTVU_TRANSFER_STATS
-void MTVUTransferStatsTick()
-{
-	static MTVUTransferStats::Counters last;
-
-	const MTVUTransferStats::Counters& cur = g_mtvu_transfer_stats.c;
-
-	u32 fields;
-	switch (s_transfer_stats_window.Tick(g_FrameCount, fields))
-	{
-		case MTVUTransferStats::ReportWindow::WAIT:
-			return;
-		case MTVUTransferStats::ReportWindow::REBASE:
-			last = cur;
-			return;
-		case MTVUTransferStats::ReportWindow::REPORT:
-			break;
-	}
-
-	Console.WriteLn(
-		"C167MTVU: fields=%llu unpacks=%llu outside=%llu "
-		"transfers=%llu,%llu,%llu,%llu,%llu,%llu,%llu "
-		"with_unpack=%llu,%llu,%llu,%llu,%llu,%llu,%llu "
-		"waitvu=%llu waitvu_pending=%llu "
-		"pt_flushes=%llu,%llu,%llu,%llu,%llu "
-		"pt_hist=%llu,%llu,%llu,%llu,%llu,%llu "
-		"dma_flushes=%llu,%llu,%llu,%llu,%llu "
-		"dma_hist=%llu,%llu,%llu,%llu,%llu,%llu",
-		static_cast<unsigned long long>(fields),
-		static_cast<unsigned long long>(cur.unpacks - last.unpacks),
-		static_cast<unsigned long long>(cur.unpacks_outside_transfer - last.unpacks_outside_transfer),
-		static_cast<unsigned long long>(cur.transfers[0] - last.transfers[0]),
-		static_cast<unsigned long long>(cur.transfers[1] - last.transfers[1]),
-		static_cast<unsigned long long>(cur.transfers[2] - last.transfers[2]),
-		static_cast<unsigned long long>(cur.transfers[3] - last.transfers[3]),
-		static_cast<unsigned long long>(cur.transfers[4] - last.transfers[4]),
-		static_cast<unsigned long long>(cur.transfers[5] - last.transfers[5]),
-		static_cast<unsigned long long>(cur.transfers[6] - last.transfers[6]),
-		static_cast<unsigned long long>(cur.transfers_with_unpack[0] - last.transfers_with_unpack[0]),
-		static_cast<unsigned long long>(cur.transfers_with_unpack[1] - last.transfers_with_unpack[1]),
-		static_cast<unsigned long long>(cur.transfers_with_unpack[2] - last.transfers_with_unpack[2]),
-		static_cast<unsigned long long>(cur.transfers_with_unpack[3] - last.transfers_with_unpack[3]),
-		static_cast<unsigned long long>(cur.transfers_with_unpack[4] - last.transfers_with_unpack[4]),
-		static_cast<unsigned long long>(cur.transfers_with_unpack[5] - last.transfers_with_unpack[5]),
-		static_cast<unsigned long long>(cur.transfers_with_unpack[6] - last.transfers_with_unpack[6]),
-		static_cast<unsigned long long>(cur.wait_vu_calls - last.wait_vu_calls),
-		static_cast<unsigned long long>(cur.wait_vu_pending - last.wait_vu_pending),
-		static_cast<unsigned long long>(cur.per_transfer.flushes[0] - last.per_transfer.flushes[0]),
-		static_cast<unsigned long long>(cur.per_transfer.flushes[1] - last.per_transfer.flushes[1]),
-		static_cast<unsigned long long>(cur.per_transfer.flushes[2] - last.per_transfer.flushes[2]),
-		static_cast<unsigned long long>(cur.per_transfer.flushes[3] - last.per_transfer.flushes[3]),
-		static_cast<unsigned long long>(cur.per_transfer.flushes[4] - last.per_transfer.flushes[4]),
-		static_cast<unsigned long long>(cur.per_transfer.hist[0] - last.per_transfer.hist[0]),
-		static_cast<unsigned long long>(cur.per_transfer.hist[1] - last.per_transfer.hist[1]),
-		static_cast<unsigned long long>(cur.per_transfer.hist[2] - last.per_transfer.hist[2]),
-		static_cast<unsigned long long>(cur.per_transfer.hist[3] - last.per_transfer.hist[3]),
-		static_cast<unsigned long long>(cur.per_transfer.hist[4] - last.per_transfer.hist[4]),
-		static_cast<unsigned long long>(cur.per_transfer.hist[5] - last.per_transfer.hist[5]),
-		static_cast<unsigned long long>(cur.per_dma.flushes[0] - last.per_dma.flushes[0]),
-		static_cast<unsigned long long>(cur.per_dma.flushes[1] - last.per_dma.flushes[1]),
-		static_cast<unsigned long long>(cur.per_dma.flushes[2] - last.per_dma.flushes[2]),
-		static_cast<unsigned long long>(cur.per_dma.flushes[3] - last.per_dma.flushes[3]),
-		static_cast<unsigned long long>(cur.per_dma.flushes[4] - last.per_dma.flushes[4]),
-		static_cast<unsigned long long>(cur.per_dma.hist[0] - last.per_dma.hist[0]),
-		static_cast<unsigned long long>(cur.per_dma.hist[1] - last.per_dma.hist[1]),
-		static_cast<unsigned long long>(cur.per_dma.hist[2] - last.per_dma.hist[2]),
-		static_cast<unsigned long long>(cur.per_dma.hist[3] - last.per_dma.hist[3]),
-		static_cast<unsigned long long>(cur.per_dma.hist[4] - last.per_dma.hist[4]),
-		static_cast<unsigned long long>(cur.per_dma.hist[5] - last.per_dma.hist[5]));
-
-	last = cur;
-}
-#endif
