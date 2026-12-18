@@ -60,6 +60,14 @@ void Threading::WorkSema::WaitForWork()
 	}
 }
 
+#if MTVU_NOTIFY_ONLY_WHEN_NEEDED
+void Threading::WorkSema::WaitForWorkFenced()
+{
+	WaitForWork();
+	std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+#endif
+
 void Threading::WorkSema::WaitForWorkWithSpin()
 {
 	s32 value = m_state.load(std::memory_order_relaxed);

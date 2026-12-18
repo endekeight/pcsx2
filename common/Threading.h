@@ -14,6 +14,12 @@
 #include <atomic>
 #include <functional>
 
+// C78 M1: lets the threaded VU1's hand-off skip the notify's read-modify-write when the worker already has work pending.
+// Every translation unit must see the same value; change it here only.
+#ifndef MTVU_NOTIFY_ONLY_WHEN_NEEDED
+#define MTVU_NOTIFY_ONLY_WHEN_NEEDED 1
+#endif
+
 namespace Threading
 {
 	// --------------------------------------------------------------------------------------
@@ -200,6 +206,22 @@ namespace Threading
 			if (old == STATE_SLEEPING)
 				m_sema.Post();
 		}
+
+#if MTVU_NOTIFY_ONLY_WHEN_NEEDED
+		/// Notify the worker of new work, skipping the read-modify-write when the worker already has work pending.
+		/// Only for a worker that waits with WaitForWorkFenced(); the caller must have published its work first.
+		/// See docs/reports/C78-mtvu-unpack-handoff.md (M1 correctness argument) in the workspace.
+		void NotifyOfWorkIfNeeded()
+		{
+			std::atomic_thread_fence(std::memory_order_seq_cst);
+			const s32 cur = m_state.load(std::memory_order_relaxed);
+			if (cur > STATE_RUNNING_0 && (cur & (STATE_FLAG_WAITING_EMPTY - 1)) > STATE_RUNNING_0)
+				return;
+			NotifyOfWork();
+		}
+		/// WaitForWork() followed by a sequentially consistent fence; pairs with NotifyOfWorkIfNeeded().
+		void WaitForWorkFenced();
+#endif
 
 		/// Checks if there's any work in the queue
 		bool CheckForWork();

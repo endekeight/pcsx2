@@ -95,6 +95,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/common/CrashHandler.cpp" \
   "$DIR/common/MemoryInterface.cpp" \
   "$DIR/common/ProgressCallback.cpp" \
+  "$DIR/common/Semaphore.cpp" \
   "$DIR/common/SmallString.cpp" \
   "$DIR/common/StringUtil.cpp" \
   "$DIR/common/Timer.cpp" \
@@ -125,6 +126,7 @@ clang++ -std=c++20 $ARCH_FLAGS -c -DPCSX2_DEBUG -DPCSX2_DEVBUILD \
   "$DIR/pcsx2/vtlbUnmappedPhy.cpp" \
   -o "$BUILD_DIR/vtlbUnmappedPhy.o"
 clang++ -std=c++20 $ARCH_FLAGS \
+  -DMTVU_NOTIFY_ONLY_WHEN_NEEDED=1 \
   -I"$DIR" \
   -I"$DIR/common" \
   -I"$DIR/pcsx2" \
@@ -157,6 +159,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/common/CrashHandler.cpp" \
   "$DIR/common/MemoryInterface.cpp" \
   "$DIR/common/ProgressCallback.cpp" \
+  "$DIR/common/Semaphore.cpp" \
   "$DIR/common/SmallString.cpp" \
   "$DIR/common/StringUtil.cpp" \
   "$DIR/common/Timer.cpp" \
@@ -214,6 +217,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/tests/ctest/core/GS/gif_fused_layout_tests.cpp" \
   "$DIR/tests/ctest/core/spu2_neon_mix_tests.cpp" \
   "$DIR/tests/ctest/core/audio_stretch_worker_tests.cpp" \
+  "$DIR/tests/ctest/core/mtvu_handoff_tests.cpp" \
   -framework Foundation -framework Cocoa -framework IOKit \
   -o "$BUILD_DIR/core_test"
 

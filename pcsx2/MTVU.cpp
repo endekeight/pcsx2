@@ -4,6 +4,9 @@
 #include "Common.h"
 #include "Gif_Unit.h"
 #include "MTVU.h"
+#if MTVU_UNPACK_LEAN_WRITE
+#include "MTVURingWrite.h"
+#endif
 #include "VMManager.h"
 #include "Vif_Dynarec.h"
 
@@ -131,7 +134,11 @@ void VU_Thread::ExecuteRingBuffer()
 
 	for (;;)
 	{
+#if MTVU_NOTIFY_ONLY_WHEN_NEEDED
+		semaEvent.WaitForWorkFenced();
+#else
 		semaEvent.WaitForWork();
+#endif
 		if (m_shutdown_flag.load(std::memory_order_acquire))
 			break;
 
@@ -424,7 +431,11 @@ void VU_Thread::Get_MTVUChanges()
 
 void VU_Thread::KickStart()
 {
+#if MTVU_NOTIFY_ONLY_WHEN_NEEDED
+	semaEvent.NotifyOfWorkIfNeeded();
+#else
 	semaEvent.NotifyOfWork();
+#endif
 }
 
 bool VU_Thread::IsDone()
@@ -469,11 +480,15 @@ void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* dat
 	MTVU_LOG("MTVU - VifUnpack!");
 	u32 vif_copy_size = (u32)((uptr)&_vif.StructEnd - (uptr)&_vif.tag);
 	ReserveSpace(1 + size_u32(vif_copy_size) + size_u32(sizeof(VIFregistersMTVU)) + 1 + size_u32(size));
+#if MTVU_UNPACK_LEAN_WRITE
+	m_write_pos += WriteVifUnpackPacket<VIFregistersMTVU>(GetWritePtr(), MTVU_VIF_UNPACK, &_vif.tag, vif_copy_size, _vifRegs, data, size);
+#else
 	Write(MTVU_VIF_UNPACK);
 	Write(&_vif.tag, vif_copy_size);
 	WriteRegs(&_vifRegs);
 	Write(size);
 	Write(data, size);
+#endif
 	CommitWritePos();
 	KickStart();
 }
