@@ -30,6 +30,16 @@
 #define MTVU_TRANSFER_STATS 0
 #endif
 
+// Wakes the VU1 worker once per VIF1 transfer, or before any wait, instead of once per unpack;
+// class layout depends on it, so every translation unit must see the same value.
+#ifndef MTVU_NOTIFY_PER_TRANSFER
+#define MTVU_NOTIFY_PER_TRANSFER 0
+#endif
+
+#if MTVU_NOTIFY_PER_TRANSFER
+#include "MTVUPendingKick.h"
+#endif
+
 #if MTVU_SPLIT_RING_LINES
 #include <cstddef>
 #endif
@@ -48,10 +58,16 @@ class VU_Thread final {
 #if MTVU_SPLIT_RING_LINES
 	alignas(__cachelinesize) int m_read_pos; // temporary read pos (local to the VU thread)
 	alignas(__cachelinesize) int m_write_pos; // temporary write pos (local to the EE thread)
+#if MTVU_NOTIFY_PER_TRANSFER
+	bool m_pending_kick = false; // EE thread only
+#endif
 	alignas(__cachelinesize) Threading::WorkSema semaEvent;
 #else
 	alignas(__cachelinesize) int  m_read_pos; // temporary read pos (local to the VU thread)
 	int  m_write_pos; // temporary write pos (local to the EE thread)
+#if MTVU_NOTIFY_PER_TRANSFER
+	bool m_pending_kick = false; // EE thread only
+#endif
 	Threading::WorkSema semaEvent;
 #endif
 	std::atomic_bool m_shutdown_flag{false};
@@ -100,6 +116,10 @@ public:
 
 	// Get MTVU to start processing its packets if it isn't already
 	void KickStart();
+
+#if MTVU_NOTIFY_PER_TRANSFER
+	__fi void FlushKick() { MTVUPendingKick::Flush(semaEvent, m_pending_kick); }
+#endif
 
 	// Used for assertions...
 	bool IsDone();
