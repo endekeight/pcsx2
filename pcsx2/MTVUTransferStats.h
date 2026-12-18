@@ -145,4 +145,43 @@ namespace MTVUTransferStats
 		u32 m_dma_depth = 0;
 		bool m_in_transfer = false;
 	};
+
+	// Decides when a reporting window starts over and when it is complete.
+	class ReportWindow
+	{
+	public:
+		enum Action : u32
+		{
+			WAIT = 0, // window still open
+			REBASE, // take a new baseline, print nothing
+			REPORT, // window complete: print, then take a new baseline
+		};
+
+		static constexpr u32 kFields = 120;
+		static constexpr u32 kMaxGap = 240;
+
+		// The frame counter is restored by a save-state load, so the open window has no valid length.
+		void Invalidate() { m_started = false; }
+
+		// On REPORT, fields receives the window length.
+		Action Tick(u32 frame, u32& fields)
+		{
+			fields = 0;
+			if (!m_started || frame < m_last_frame || frame - m_last_frame > kMaxGap)
+			{
+				m_last_frame = frame;
+				m_started = true;
+				return REBASE;
+			}
+			if (frame - m_last_frame < kFields)
+				return WAIT;
+			fields = frame - m_last_frame;
+			m_last_frame = frame;
+			return REPORT;
+		}
+
+	private:
+		u32 m_last_frame = 0;
+		bool m_started = false;
+	};
 } // namespace MTVUTransferStats

@@ -21,6 +21,7 @@ VU_Thread vu1Thread;
 #if MTVU_TRANSFER_STATS
 MTVUTransferStats::Recorder g_mtvu_transfer_stats;
 static bool s_transfer_stats_unpack_kick = false;
+static MTVUTransferStats::ReportWindow s_transfer_stats_window;
 #endif
 
 #define MTVU_ALWAYS_KICK 0
@@ -63,6 +64,9 @@ bool SaveStateBase::mtvuFreeze()
 	pxAssert(vu1Thread.IsDone());
 	if (!IsSaving())
 	{
+#if MTVU_TRANSFER_STATS
+		s_transfer_stats_window.Invalidate();
+#endif
 		vu1Thread.Reset();
 		vu1Thread.WriteCol(vif1);
 		vu1Thread.WriteRow(vif1);
@@ -589,23 +593,20 @@ void VU_Thread::WriteRow(vifStruct& _vif)
 void MTVUTransferStatsTick()
 {
 	static MTVUTransferStats::Counters last;
-	static u32 last_frame = 0;
-	static bool started = false;
 
-	const u32 frame = g_FrameCount;
 	const MTVUTransferStats::Counters& cur = g_mtvu_transfer_stats.c;
 
-	if (!started || frame < last_frame || frame - last_frame > 240)
+	u32 fields;
+	switch (s_transfer_stats_window.Tick(g_FrameCount, fields))
 	{
-		last = cur;
-		last_frame = frame;
-		started = true;
-		return;
+		case MTVUTransferStats::ReportWindow::WAIT:
+			return;
+		case MTVUTransferStats::ReportWindow::REBASE:
+			last = cur;
+			return;
+		case MTVUTransferStats::ReportWindow::REPORT:
+			break;
 	}
-
-	const u32 fields = frame - last_frame;
-	if (fields < 120)
-		return;
 
 	Console.WriteLn(
 		"C167MTVU: fields=%llu unpacks=%llu outside=%llu "
@@ -659,6 +660,5 @@ void MTVUTransferStatsTick()
 		static_cast<unsigned long long>(cur.per_dma.hist[5] - last.per_dma.hist[5]));
 
 	last = cur;
-	last_frame = frame;
 }
 #endif

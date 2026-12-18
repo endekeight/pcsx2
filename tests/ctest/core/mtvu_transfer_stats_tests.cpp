@@ -230,3 +230,84 @@ TEST(MTVUTransferStatsTest, HistogramSumsToFlushesAndUnpacks)
 	check_shadow(r.c.per_dma);
 	EXPECT_EQ(r.c.unpacks, 20u);
 }
+
+TEST(MTVUTransferStatsTest, ReportWindowReportsEvery120Fields)
+{
+	ReportWindow w;
+	u32 fields = 999;
+
+	EXPECT_EQ(w.Tick(1000, fields), ReportWindow::REBASE);
+	EXPECT_EQ(fields, 0u);
+	EXPECT_EQ(w.Tick(1119, fields), ReportWindow::WAIT);
+	EXPECT_EQ(fields, 0u);
+	EXPECT_EQ(w.Tick(1120, fields), ReportWindow::REPORT);
+	EXPECT_EQ(fields, 120u);
+	EXPECT_EQ(w.Tick(1239, fields), ReportWindow::WAIT);
+	EXPECT_EQ(fields, 0u);
+	EXPECT_EQ(w.Tick(1240, fields), ReportWindow::REPORT);
+	EXPECT_EQ(fields, 120u);
+}
+
+TEST(MTVUTransferStatsTest, ReportWindowLateTickReportsRealLength)
+{
+	ReportWindow w;
+	u32 fields = 0;
+
+	EXPECT_EQ(w.Tick(1000, fields), ReportWindow::REBASE);
+	EXPECT_EQ(w.Tick(1125, fields), ReportWindow::REPORT);
+	EXPECT_EQ(fields, 125u);
+}
+
+TEST(MTVUTransferStatsTest, ReportWindowRestartsOnBackwardAndLargeForwardJumps)
+{
+	ReportWindow w;
+	u32 fields = 0;
+
+	EXPECT_EQ(w.Tick(1000, fields), ReportWindow::REBASE);
+	EXPECT_EQ(w.Tick(900, fields), ReportWindow::REBASE);
+	EXPECT_EQ(w.Tick(1141, fields), ReportWindow::REBASE);
+	EXPECT_EQ(w.Tick(1261, fields), ReportWindow::REPORT);
+	EXPECT_EQ(fields, 120u);
+}
+
+TEST(MTVUTransferStatsTest, ReportWindowRestartsWhenALoadLandsInsideTheWindow)
+{
+	ReportWindow w;
+	u32 fields = 0;
+
+	EXPECT_EQ(w.Tick(1000, fields), ReportWindow::REBASE);
+	EXPECT_EQ(w.Tick(1100, fields), ReportWindow::WAIT);
+	w.Invalidate();
+	EXPECT_EQ(w.Tick(1050, fields), ReportWindow::REBASE);
+	EXPECT_EQ(w.Tick(1120, fields), ReportWindow::WAIT);
+	EXPECT_EQ(w.Tick(1170, fields), ReportWindow::REPORT);
+	EXPECT_EQ(fields, 120u);
+
+	w.Invalidate();
+	EXPECT_EQ(w.Tick(2000, fields), ReportWindow::REBASE);
+	EXPECT_EQ(w.Tick(2050, fields), ReportWindow::WAIT);
+	w.Invalidate();
+	EXPECT_EQ(w.Tick(2110, fields), ReportWindow::REBASE);
+	EXPECT_EQ(w.Tick(2120, fields), ReportWindow::WAIT);
+	EXPECT_EQ(w.Tick(2230, fields), ReportWindow::REPORT);
+	EXPECT_EQ(fields, 120u);
+}
+
+TEST(MTVUTransferStatsTest, UnpackOwnKickIsNotAFlushButAReserveKickIs)
+{
+	Recorder r;
+
+	r.BeginTransfer();
+	r.OnUnpack();
+	r.FlushAll(FLUSH_KICK);
+	r.OnUnpack();
+	r.EndTransfer();
+
+	EXPECT_EQ(r.c.per_transfer.flushes[FLUSH_KICK], 1u);
+	EXPECT_EQ(r.c.per_transfer.flushes[FLUSH_BATCH_END], 1u);
+	EXPECT_EQ(r.c.per_transfer.hist[0], 2u);
+	EXPECT_EQ(r.c.per_dma.flushes[FLUSH_KICK], 1u);
+	EXPECT_EQ(r.c.per_dma.flushes[FLUSH_BATCH_END], 1u);
+	EXPECT_EQ(r.c.per_dma.hist[0], 2u);
+	EXPECT_EQ(r.c.unpacks, 2u);
+}
