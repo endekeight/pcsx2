@@ -8,6 +8,7 @@
 #include "MTGS.h"
 #include "Vif.h"
 #include "Vif_Dma.h"
+#include "MTVU.h"
 
 //////////////////////////////////////////////////////////////////////////
 /////////////////////////// Quick & dirty FIFO :D ////////////////////////
@@ -77,6 +78,9 @@ void WriteFIFO_VIF0(const mem128_t* value)
 
 void WriteFIFO_VIF1(const mem128_t* value)
 {
+#if MTVU_TRANSFER_STATS
+	MTVUTransferStatsDmaScope transfer_stats_scope;
+#endif
 	VIF_LOG("WriteFIFO/VIF1 <- 0x%08X.%08X.%08X.%08X", value->_u32[0], value->_u32[1], value->_u32[2], value->_u32[3]);
 
 	if (vif1Regs.stat.FDR)
@@ -92,6 +96,9 @@ void WriteFIFO_VIF1(const mem128_t* value)
 		DevCon.Warning("Offset on VIF1 FIFO start!");
 	}
 
+#if MTVU_TRANSFER_STATS
+	g_mtvu_transfer_stats.SetCaller(MTVUTransferStats::CALLER_FIFO);
+#endif
 	[[maybe_unused]] bool ret = VIF1transfer((u32*)value, 4);
 
 	if (vif1.cmd)

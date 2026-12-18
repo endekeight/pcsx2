@@ -128,6 +128,9 @@ bool _VIF1chain()
 	VIF_LOG("VIF1chain size=%d, madr=%lx, tadr=%lx",
 		vif1ch.qwc, vif1ch.madr, vif1ch.tadr);
 
+#if MTVU_TRANSFER_STATS
+	g_mtvu_transfer_stats.SetCaller(MTVUTransferStats::CALLER_DMA_CHAIN);
+#endif
 	if (vif1.irqoffset.enabled)
 		return VIF1transfer(pMem + vif1.irqoffset.value, vif1ch.qwc * 4 - vif1.irqoffset.value, false);
 	else
@@ -176,6 +179,9 @@ __fi void vif1SetupTransfer()
 
 		VIF_LOG("\tVIF1 SrcChain TTE=1, data = 0x%08x.%08x", masked_tag._u32[3], masked_tag._u32[2]);
 
+#if MTVU_TRANSFER_STATS
+		g_mtvu_transfer_stats.SetCaller(MTVUTransferStats::CALLER_DMA_TAG);
+#endif
 		if (vif1.irqoffset.enabled)
 		{
 			ret = VIF1transfer((u32*)&masked_tag + vif1.irqoffset.value, 4 - vif1.irqoffset.value, true); //Transfer Tag on stall
@@ -280,6 +286,9 @@ __fi void vif1VUFinish()
 
 __fi void vif1Interrupt()
 {
+#if MTVU_TRANSFER_STATS
+	MTVUTransferStatsDmaScope transfer_stats_scope;
+#endif
 	VIF_LOG("vif1Interrupt: %8.8llx chcr %x, done %x, qwc %x", cpuRegs.cycle, vif1ch.chcr._u32, vif1.done, vif1ch.qwc);
 
 	g_vif1Cycles = 0;

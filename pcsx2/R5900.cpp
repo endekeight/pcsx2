@@ -552,6 +552,10 @@ __fi void _cpuEventTest_Shared()
 	}
 #endif
 
+#if MTVU_TRANSFER_STATS
+	MTVUTransferStatsTick();
+#endif
+
 	eeEventTestIsActive = true;
 	cpuRegs.nextEventCycle = cpuRegs.cycle + eeWaitCycles;
 	cpuRegs.lastEventCycle = cpuRegs.cycle;

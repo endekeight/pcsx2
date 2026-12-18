@@ -24,6 +24,12 @@
 #define MTVU_UNPACK_LEAN_WRITE 1
 #endif
 
+// C167 Stage 0 measurement switch: counts how many worker notifies would remain if they were batched.
+// Leave at 0; it is a measurement build switch only.
+#ifndef MTVU_TRANSFER_STATS
+#define MTVU_TRANSFER_STATS 0
+#endif
+
 #if MTVU_SPLIT_RING_LINES
 #include <cstddef>
 #endif
@@ -190,3 +196,14 @@ private:
 };
 
 extern VU_Thread vu1Thread;
+
+#if MTVU_TRANSFER_STATS
+#include "MTVUTransferStats.h"
+extern MTVUTransferStats::Recorder g_mtvu_transfer_stats; // EE thread only
+void MTVUTransferStatsTick();
+struct MTVUTransferStatsDmaScope
+{
+	MTVUTransferStatsDmaScope() { g_mtvu_transfer_stats.BeginDma(); }
+	~MTVUTransferStatsDmaScope() { g_mtvu_transfer_stats.EndDma(); }
+};
+#endif

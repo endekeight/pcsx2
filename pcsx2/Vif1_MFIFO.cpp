@@ -5,6 +5,7 @@
 #include "Vif.h"
 #include "Gif_Unit.h"
 #include "Vif_Dma.h"
+#include "MTVU.h"
 
 static u32 qwctag(u32 mask)
 {
@@ -68,6 +69,9 @@ static __fi bool mfifoVIF1rbTransfer()
 		if (src == nullptr)
 			return false;
 
+#if MTVU_TRANSFER_STATS
+		g_mtvu_transfer_stats.SetCaller(MTVUTransferStats::CALLER_MFIFO_RING);
+#endif
 		if (vif1.irqoffset.enabled)
 			ret = VIF1transfer(src + vif1.irqoffset.value, s1 - vif1.irqoffset.value);
 		else
@@ -85,6 +89,9 @@ static __fi bool mfifoVIF1rbTransfer()
 			src = (u32*)PSM(vif1ch.madr);
 			if (src == nullptr)
 				return false;
+#if MTVU_TRANSFER_STATS
+			g_mtvu_transfer_stats.SetCaller(MTVUTransferStats::CALLER_MFIFO_RING);
+#endif
 			VIF1transfer(src, ((mfifoqwc << 2) - s1));
 		}
 	}
@@ -97,6 +104,9 @@ static __fi bool mfifoVIF1rbTransfer()
 		if (src == nullptr)
 			return false;
 
+#if MTVU_TRANSFER_STATS
+		g_mtvu_transfer_stats.SetCaller(MTVUTransferStats::CALLER_MFIFO_RING);
+#endif
 		if (vif1.irqoffset.enabled)
 			ret = VIF1transfer(src + vif1.irqoffset.value, mfifoqwc * 4 - vif1.irqoffset.value);
 		else
@@ -150,6 +160,9 @@ static __fi void mfifo_VIF1chain()
 #if C71_MFIFO_STATS
 		c71_counts[C71_NONMFIFO_XFERS]++;
 		c71_cur_qwc += vif1ch.qwc;
+#endif
+#if MTVU_TRANSFER_STATS
+		g_mtvu_transfer_stats.SetCaller(MTVUTransferStats::CALLER_MFIFO_DIRECT);
 #endif
 		if (vif1.irqoffset.enabled)
 			VIF1transfer((u32*)pMem + vif1.irqoffset.value, vif1ch.qwc * 4 - vif1.irqoffset.value);
@@ -226,6 +239,9 @@ void mfifoVIF1transfer()
 
 			VIF_LOG("\tVIF1 SrcChain TTE=1, data = 0x%08x.%08x", masked_tag._u32[3], masked_tag._u32[2]);
 
+#if MTVU_TRANSFER_STATS
+			g_mtvu_transfer_stats.SetCaller(MTVUTransferStats::CALLER_MFIFO_TAG);
+#endif
 			if (vif1.irqoffset.enabled)
 			{
 				ret = VIF1transfer((u32*)&masked_tag + vif1.irqoffset.value, 4 - vif1.irqoffset.value, true); //Transfer Tag on stall
@@ -282,6 +298,9 @@ void mfifoVIF1transfer()
 
 void vifMFIFOInterrupt()
 {
+#if MTVU_TRANSFER_STATS
+	MTVUTransferStatsDmaScope transfer_stats_scope;
+#endif
 #if C71_MFIFO_STATS
 	struct C71InterruptGuard
 	{
