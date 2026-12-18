@@ -20,7 +20,6 @@ VU_Thread vu1Thread;
 
 #if MTVU_TRANSFER_STATS
 MTVUTransferStats::Recorder g_mtvu_transfer_stats;
-static bool s_transfer_stats_unpack_kick = false;
 static MTVUTransferStats::ReportWindow s_transfer_stats_window;
 #endif
 
@@ -66,6 +65,7 @@ bool SaveStateBase::mtvuFreeze()
 	{
 #if MTVU_TRANSFER_STATS
 		s_transfer_stats_window.Invalidate();
+		Console.WriteLn("C167LOAD: counter window restarted by a save-state load at frame %u", g_FrameCount);
 #endif
 		vu1Thread.Reset();
 		vu1Thread.WriteCol(vif1);
@@ -448,10 +448,7 @@ void VU_Thread::Get_MTVUChanges()
 void VU_Thread::KickStart()
 {
 #if MTVU_TRANSFER_STATS
-	if (s_transfer_stats_unpack_kick)
-		s_transfer_stats_unpack_kick = false;
-	else
-		g_mtvu_transfer_stats.FlushAll(MTVUTransferStats::FLUSH_KICK);
+	g_mtvu_transfer_stats.OnKick();
 #endif
 #if MTVU_NOTIFY_ONLY_WHEN_NEEDED
 	semaEvent.NotifyOfWorkIfNeeded();
@@ -520,7 +517,6 @@ void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* dat
 	CommitWritePos();
 #if MTVU_TRANSFER_STATS
 	g_mtvu_transfer_stats.OnUnpack();
-	s_transfer_stats_unpack_kick = true;
 #endif
 	KickStart();
 }

@@ -122,6 +122,19 @@ namespace MTVUTransferStats
 				++c.unpacks_outside_transfer;
 			c.per_transfer.OnUnpack();
 			c.per_dma.OnUnpack();
+			// VifUnpack notifies right after it commits; that notify is the one being batched.
+			m_own_kick_next = true;
+		}
+
+		// Every KickStart() call reports here. The unpack's own notify is not a flush point; any other one is.
+		void OnKick()
+		{
+			if (m_own_kick_next)
+			{
+				m_own_kick_next = false;
+				return;
+			}
+			FlushAll(FLUSH_KICK);
 		}
 
 		void FlushAll(Reason reason)
@@ -144,6 +157,7 @@ namespace MTVUTransferStats
 		u64 m_transfer_start_unpacks = 0;
 		u32 m_dma_depth = 0;
 		bool m_in_transfer = false;
+		bool m_own_kick_next = false;
 	};
 
 	// Decides when a reporting window starts over and when it is complete.
