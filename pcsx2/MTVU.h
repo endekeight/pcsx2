@@ -34,7 +34,7 @@
 // so most reservations do not load a cache line the VU1 thread writes; class layout depends on it,
 // so every translation unit must see the same value.
 #ifndef MTVU_CACHED_READ_POS
-#define MTVU_CACHED_READ_POS 0
+#define MTVU_CACHED_READ_POS 1
 #endif
 
 #if MTVU_NOTIFY_PER_TRANSFER
