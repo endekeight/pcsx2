@@ -119,6 +119,10 @@ void VU_Thread::Reset()
 	vuCycleIdx = 0;
 	m_ato_write_pos = 0;
 	m_write_pos = 0;
+#if MTVU_CACHED_READ_POS
+	m_cached_read_pos = 0;
+	m_reader_laps_behind = 0;
+#endif
 	m_ato_read_pos = 0;
 	m_read_pos = 0;
 #if MTVU_NOTIFY_PER_TRANSFER
@@ -218,12 +222,31 @@ void VU_Thread::ExecuteRingBuffer()
 }
 
 
+#if MTVU_CACHED_READ_POS
+// Remembers a live read position. Only a reader that has wrapped moves back.
+__fi void VU_Thread::UpdateCachedReadPos(s32 readPos)
+{
+	if (readPos < m_cached_read_pos && m_reader_laps_behind > 0)
+		m_reader_laps_behind--;
+	m_cached_read_pos = readPos;
+}
+#endif
+
 // Should only be called by ReserveSpace()
 __ri void VU_Thread::WaitOnSize(s32 size)
 {
+#if MTVU_CACHED_READ_POS
+	// A reader in the writer's lap is behind the writer, and the rest of the buffer is free. A reader one lap
+	// behind only moves away from the writer, so room seen once stays. Any further behind, always look again.
+	if (m_reader_laps_behind == 0 || (m_reader_laps_behind == 1 && m_cached_read_pos > m_write_pos + size + _4kb))
+		return;
+#endif
 	for (;;)
 	{
 		s32 readPos = GetReadPos();
+#if MTVU_CACHED_READ_POS
+		UpdateCachedReadPos(readPos);
+#endif
 		if (readPos <= m_write_pos)
 			break; // MTVU is reading in back of write_pos
 		// FIXME greg: there is a bug somewhere in the queue pointer
@@ -256,6 +279,12 @@ void VU_Thread::ReserveSpace(s32 size)
 	{
 		WaitOnSize(1); // Size of MTVU_NULL_PACKET
 		Write(MTVU_NULL_PACKET);
+#if MTVU_CACHED_READ_POS
+		// The writer starts a new lap, so the reader is one more lap behind. Look before the wrap is published:
+		// until then the reader cannot have followed, and its step back is seen later.
+		UpdateCachedReadPos(GetReadPos());
+		m_reader_laps_behind++;
+#endif
 		// Reset local write pointer/position
 		m_write_pos = 0;
 		CommitWritePos();
