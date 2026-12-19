@@ -214,6 +214,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/tests/ctest/core/GS/tc_fast_lookup_tests.cpp" \
   "$DIR/tests/ctest/core/GS/tc_keep_source_tests.cpp" \
   "$DIR/tests/ctest/core/GS/tc_block_id_tests.cpp" \
+  "$DIR/tests/ctest/core/GS/burst_memo_stats_tests.cpp" \
   "$DIR/tests/ctest/core/GS/gif_fused_layout_tests.cpp" \
   "$DIR/tests/ctest/core/spu2_neon_mix_tests.cpp" \
   "$DIR/tests/ctest/core/audio_stretch_worker_tests.cpp" \

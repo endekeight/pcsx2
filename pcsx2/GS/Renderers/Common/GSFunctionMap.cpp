@@ -3,6 +3,11 @@
 
 #include "GS/Renderers/Common/GSFunctionMap.h"
 #include "Memory.h"
+#include "GS/Renderers/HW/GSBurstMemoStats.h"
+#if GS_BURST_MEMO_STATS
+#include "common/Console.h"
+#include <cstdint>
+#endif
 
 namespace GSCodeReserve
 {
@@ -16,6 +21,12 @@ void GSCodeReserve::ResetMemory()
 	s_memory_base = SysMemory::GetSWRec();
 	s_memory_end = SysMemory::GetSWRecEnd();
 	s_memory_ptr = s_memory_base;
+#if GS_BURST_MEMO_STATS
+	Console.WriteLnFmt("GSCODEBUF: base=0x{:x} end=0x{:x} size={}",
+		reinterpret_cast<uintptr_t>(s_memory_base),
+		reinterpret_cast<uintptr_t>(s_memory_end),
+		static_cast<size_t>(s_memory_end - s_memory_base));
+#endif
 }
 
 size_t GSCodeReserve::GetMemoryUsed()

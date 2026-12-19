@@ -11,6 +11,11 @@
 #include "common/BitUtils.h"
 #include "common/StringUtil.h"
 #include <bit>
+#include "GS/Renderers/HW/GSBurstMemoStats.h"
+#if GS_BURST_MEMO_STATS
+#include "GS/GSBlockId.h"
+#include <chrono>
+#endif
 
 #if GS_FRAME_COST_STATS
 #include "GS/GSBlendReasonStats.h"
@@ -42,6 +47,46 @@ namespace
 	};
 	DrawKindStats s_draw_kind;
 }
+#endif
+
+#if GS_BURST_MEMO_STATS
+namespace
+{
+	struct BurstMemoState
+	{
+		GSBurstMemoStats::RepeatCounter counter;
+		u32 presents = 0;
+		// Hashing reads the source bytes just before the draw and warms the cache,
+		// so the draw's time is taken from the windows without hashing.
+		bool hash_mode = true;
+		bool window_started = false;
+		std::chrono::steady_clock::time_point window_start{};
+	};
+
+	BurstMemoState s_burst_memo;
+
+	struct BurstMemoScope
+	{
+		bool ran_copy = false;
+		~BurstMemoScope()
+		{
+			if (!ran_copy)
+				s_burst_memo.counter.EndBurst();
+		}
+	};
+
+	u64 HashBurstMemoBlocks(const GSLocalMemory& mem, const GSOffset& off, const GSVector4i& rect)
+	{
+		u64 acc = GSBlockId::kCombineInit;
+		if (!rect.rempty())
+		{
+			off.loopBlocks(rect, [&mem, &acc](u32 block) {
+				acc = GSBlockId::Combine(acc, GSBlockId::Hash(mem.BlockPtr(block)));
+			});
+		}
+		return acc;
+	}
+} // namespace
 #endif
 
 using PS_ATST  = GSShader::PS_ATST;
@@ -159,6 +204,31 @@ void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 			s_draw_kind.tfx[0], s_draw_kind.tfx[1], s_draw_kind.tfx[2], s_draw_kind.tfx[3],
 			psm);
 		s_draw_kind = DrawKindStats{};
+	}
+#endif
+#if GS_BURST_MEMO_STATS
+	{
+		const auto now = std::chrono::steady_clock::now();
+		if (!s_burst_memo.window_started)
+		{
+			s_burst_memo.window_started = true;
+			s_burst_memo.window_start = now;
+		}
+		s_burst_memo.counter.EndFrame(idle_frame);
+		if (++s_burst_memo.presents >= 120)
+		{
+			const u64 wall_ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - s_burst_memo.window_start).count());
+			const auto& c = s_burst_memo.counter.GetCounters();
+			Console.WriteLnFmt(
+				"GSBURST: presents=120 hash={} wall_ns={} copies={} clut_copies={} mip_copies={} failed={} sw_ns={} hash_ns={} bursts={} repeat_bursts={} repeat_ns={} strict_bursts={} strict_ns={} prefix_copies={} prefix_ns={}",
+				s_burst_memo.hash_mode ? 1 : 0, wall_ns, c.copies, c.clut_copies, c.mip_copies, c.failed,
+				c.sw_ns, c.hash_ns, c.bursts, c.repeat_bursts, c.repeat_ns, c.strict_bursts, c.strict_ns,
+				c.prefix_copies, c.prefix_ns);
+			s_burst_memo.counter.ResetCounters();
+			s_burst_memo.presents = 0;
+			s_burst_memo.window_start = now;
+			s_burst_memo.hash_mode = !s_burst_memo.hash_mode;
+		}
 	}
 #endif
 	if (GSConfig.LoadTextureReplacements)
@@ -2857,6 +2927,78 @@ void GSRendererHW::Draw()
 	m_cached_ctx.TEST = context->TEST;
 	m_cached_ctx.FRAME = context->FRAME;
 	m_cached_ctx.ZBUF = context->ZBUF;
+#if GS_BURST_MEMO_STATS
+	BurstMemoScope burst_memo_scope;
+	const auto run_burst_memo_copy = [&](bool is_clut) -> bool {
+		u64 packet = 0;
+		u64 read = 0;
+		u64 pre = 0;
+		const bool hashed = s_burst_memo.hash_mode;
+		if (hashed)
+		{
+			const auto h0 = std::chrono::steady_clock::now();
+			packet = GSBurstMemoStats::PacketHash(*context, *m_draw_env, vtx_buff.buff, vtx_buff.next, idx_buff.buff, idx_buff.tail);
+			if (PRIM->TME)
+			{
+				CalculatePrimitiveCoversWithoutGaps();
+				const bool mipmap = IsMipMapActive();
+				const GIFRegTEX0 tex0 = context->GetSizeFixedTEX0(m_vt.m_min.t.xyxy(m_vt.m_max.t), m_vt.IsLinear(), mipmap);
+				if (tex0.TW > 10 || tex0.TH > 10)
+				{
+					// SwPrimRender refuses such sizes.
+					read = GSBlockId::kCombineInit;
+				}
+				else
+				{
+					const GSLocalMemory::psm_t& tex_psm = GSLocalMemory::m_psm[tex0.PSM];
+					GSVector4i tex_rect = GetTextureMinMax(tex0, context->CLAMP, m_vt.IsLinear(), true).coverage;
+					if (!tex_rect.rempty())
+						tex_rect = tex_rect.ralign<Align_Outside>(tex_psm.bs);
+					read = HashBurstMemoBlocks(m_mem, m_mem.GetOffset(tex0.TBP0, tex0.TBW, tex0.PSM), tex_rect);
+					if (tex_psm.pal > 0)
+					{
+						m_mem.m_clut.Read32(context->TEX0, m_draw_env->TEXA);
+						GSBlockId::Stream pal_stream;
+						pal_stream.Reset();
+						pal_stream.Add(reinterpret_cast<const u8*>(static_cast<const u32*>(m_mem.m_clut)), static_cast<size_t>(tex_psm.pal) * sizeof(u32));
+						read = GSBlockId::Combine(read, pal_stream.Finish());
+					}
+				}
+			}
+			GSVector4i bbox = GSVector4i(m_vt.m_min.p.floor().xyxy(m_vt.m_max.p.ceil())).rintersect(context->scissor.in);
+			if (m_vt.m_primclass == GS_POINT_CLASS || m_vt.m_primclass == GS_LINE_CLASS)
+			{
+				if (bbox.x == bbox.z)
+					bbox.z++;
+				if (bbox.y == bbox.w)
+					bbox.w++;
+			}
+			pre = HashBurstMemoBlocks(m_mem, context->offset.fb, bbox);
+			const auto h1 = std::chrono::steady_clock::now();
+			s_burst_memo.counter.GetCounters().hash_ns +=
+				static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(h1 - h0).count());
+		}
+
+		const auto t0 = std::chrono::steady_clock::now();
+		const bool ok = SwPrimRender(*this, true, true);
+		const auto t1 = std::chrono::steady_clock::now();
+		const u64 sw_ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+
+		if (ok)
+		{
+			auto& c = s_burst_memo.counter.GetCounters();
+			if (is_clut)
+				c.clut_copies++;
+			if (IsMipMapActive())
+				c.mip_copies++;
+			s_burst_memo.counter.AddCopy(packet, read, pre, sw_ns, hashed);
+			burst_memo_scope.ran_copy = true;
+			return true;
+		}
+		s_burst_memo.counter.GetCounters().failed++;
+		return false;
+	};
+#endif
 
 #if GS_DRAW_KIND_STATS
 	s_draw_kind.draws++;
@@ -3177,7 +3319,11 @@ void GSRendererHW::Draw()
 #endif
 
 	// We trigger the sw prim render here super early, to avoid creating superfluous render targets.
+#if GS_BURST_MEMO_STATS
+	if (CanUseSwPrimRender(no_rt, no_ds, draw_sprite_tex && m_process_texture) && run_burst_memo_copy(false))
+#else
 	if (CanUseSwPrimRender(no_rt, no_ds, draw_sprite_tex && m_process_texture) && SwPrimRender(*this, true, true))
+#endif
 	{
 		GL_CACHE("HW: Possible texture decompression, drawn with SwPrimRender() (BP %x BW %u TBP0 %x TBW %u)",
 			m_cached_ctx.FRAME.Block(), m_cached_ctx.FRAME.FBMSK, m_cached_ctx.TEX0.TBP0, m_cached_ctx.TEX0.TBW);
@@ -3222,7 +3368,11 @@ void GSRendererHW::Draw()
 		m_mem.m_clut.ClearDrawInvalidity();
 		if (result == CLUTDrawTestResult::CLUTDrawOnCPU && GSConfig.UserHacks_CPUCLUTRender > 0)
 		{
+#if GS_BURST_MEMO_STATS
+			if (run_burst_memo_copy(true))
+#else
 			if (SwPrimRender(*this, true, true))
+#endif
 			{
 				GL_CACHE("HW: Possible clut draw, drawn with SwPrimRender()");
 #if GS_DRAW_KIND_STATS

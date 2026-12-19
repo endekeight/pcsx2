@@ -2009,6 +2009,9 @@
     <ClInclude Include="GS\Renderers\Null\GSRendererNull.h">
       <Filter>System\Ps2\GS\Renderers\Null</Filter>
     </ClInclude>
+    <ClInclude Include="GS\Renderers\HW\GSBurstMemoStats.h">
+      <Filter>System\Ps2\GS\Renderers\Hardware</Filter>
+    </ClInclude>
     <ClInclude Include="GS\Renderers\HW\GSRendererHW.h">
       <Filter>System\Ps2\GS\Renderers\Hardware</Filter>
     </ClInclude>
