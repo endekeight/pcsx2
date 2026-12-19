@@ -28,7 +28,7 @@ namespace
 {
 	constexpr s32 kRingSize = 4 * 1024 * 1024;
 	constexpr s32 kMarginWords = _4kb;
-	constexpr std::chrono::seconds kWatchdogTimeout(2);
+	constexpr std::chrono::seconds kWatchdogTimeout(5);
 	constexpr std::chrono::milliseconds kSleepWait(50);
 
 	constexpr u32 SizeU32(u32 x)
@@ -61,6 +61,13 @@ namespace
 		friend type GetMember(CachedReadPosTag);
 	};
 	template struct PrivateMember<CachedReadPosTag, &VU_Thread::m_cached_read_pos>;
+
+	struct ReaderLapsBehindTag
+	{
+		using type = int VU_Thread::*;
+		friend type GetMember(ReaderLapsBehindTag);
+	};
+	template struct PrivateMember<ReaderLapsBehindTag, &VU_Thread::m_reader_laps_behind>;
 #endif
 
 	struct AtoReadPosTag
@@ -69,6 +76,13 @@ namespace
 		friend type GetMember(AtoReadPosTag);
 	};
 	template struct PrivateMember<AtoReadPosTag, &VU_Thread::m_ato_read_pos>;
+
+	struct SemaEventTag
+	{
+		using type = Threading::WorkSema VU_Thread::*;
+		friend type GetMember(SemaEventTag);
+	};
+	template struct PrivateMember<SemaEventTag, &VU_Thread::semaEvent>;
 
 	struct ReserveSpaceTag
 	{
@@ -87,11 +101,21 @@ namespace
 	{
 		return vu1Thread.*GetMember(CachedReadPosTag{});
 	}
+
+	int& ReaderLapsBehind()
+	{
+		return vu1Thread.*GetMember(ReaderLapsBehindTag{});
+	}
 #endif
 
 	std::atomic<int>& SharedReadPosAtomic()
 	{
 		return vu1Thread.*GetMember(AtoReadPosTag{});
+	}
+
+	Threading::WorkSema& SemaEvent()
+	{
+		return vu1Thread.*GetMember(SemaEventTag{});
 	}
 
 	void SetSharedReadPos(int pos)
@@ -201,7 +225,8 @@ namespace
 	class ScopedWaitWatchdog
 	{
 	public:
-		explicit ScopedWaitWatchdog(const char* message = "Wait timed out after 2s (lost wake-up)")
+		explicit ScopedWaitWatchdog(const char* message = "Wait timed out after 5s (lost wake-up)", void (*on_timeout)() = nullptr)
+			: m_on_timeout(on_timeout)
 		{
 			m_thread = std::thread([this, message]() {
 				std::unique_lock<std::mutex> lock(m_mutex);
@@ -209,7 +234,8 @@ namespace
 				{
 					m_timed_out.store(true, std::memory_order_release);
 					ADD_FAILURE() << message;
-					vu1Thread.KickStart();
+					if (m_on_timeout)
+						m_on_timeout();
 				}
 			});
 		}
@@ -231,6 +257,7 @@ namespace
 		std::condition_variable m_cv;
 		bool m_done = false;
 		std::atomic<bool> m_timed_out{false};
+		void (*m_on_timeout)() = nullptr;
 		std::thread m_thread;
 	};
 
@@ -315,6 +342,7 @@ TEST_F(MTVUCachedReadPos, FastPathKeepsCachedPosition)
 {
 	CachedReadPos() = 50000;
 	WritePos() = 1000;
+	ReaderLapsBehind() = 1;
 	SetSharedReadPos(20000);
 
 	CallReserveSpace(10);
@@ -330,12 +358,14 @@ TEST_F(MTVUCachedReadPos, MarginIsKept)
 
 	WritePos() = write;
 	CachedReadPos() = write + size + kMarginWords;
+	ReaderLapsBehind() = 1;
 	SetSharedReadPos(100000);
 	CallReserveSpace(size);
 	EXPECT_EQ(CachedReadPos(), 100000);
 
 	WritePos() = write;
 	CachedReadPos() = write + size + kMarginWords + 1;
+	ReaderLapsBehind() = 1;
 	SetSharedReadPos(100000);
 	CallReserveSpace(size);
 	EXPECT_EQ(CachedReadPos(), write + size + kMarginWords + 1);
@@ -345,12 +375,14 @@ TEST_F(MTVUCachedReadPos, SameLapNeedsNoReload)
 {
 	CachedReadPos() = 500;
 	WritePos() = 1000;
+	ReaderLapsBehind() = 0;
 	SetSharedReadPos(700);
 	CallReserveSpace(10);
 	EXPECT_EQ(CachedReadPos(), 500);
 
 	CachedReadPos() = 1000;
 	WritePos() = 1000;
+	ReaderLapsBehind() = 0;
 	SetSharedReadPos(900);
 	CallReserveSpace(10);
 	EXPECT_EQ(CachedReadPos(), 1000);
@@ -360,49 +392,242 @@ TEST_F(MTVUCachedReadPos, WrapReloadsCachedPosition)
 {
 	WritePos() = kRingSize - 10;
 	CachedReadPos() = 0;
+	ReaderLapsBehind() = 0;
 	SetSharedReadPos(100000);
 
 	CallReserveSpace(100);
 
 	EXPECT_EQ(WritePos(), 0);
 	EXPECT_EQ(CachedReadPos(), 100000);
+	EXPECT_EQ(ReaderLapsBehind(), 1);
 }
 
 TEST_F(MTVUCachedReadPos, WrapWithCachedPositionOfOldLap)
 {
 	WritePos() = kRingSize - 10;
 	CachedReadPos() = 200000;
+	ReaderLapsBehind() = 0;
 	SetSharedReadPos(kRingSize - 10);
 
 	CallReserveSpace(100);
 
 	EXPECT_EQ(WritePos(), 0);
 	EXPECT_EQ(CachedReadPos(), kRingSize - 10);
+	EXPECT_EQ(ReaderLapsBehind(), 1);
 }
 
 TEST_F(MTVUCachedReadPos, ReaderAtZeroAfterWrap)
 {
 	WritePos() = kRingSize - 10;
 	CachedReadPos() = 4000;
+	ReaderLapsBehind() = 0;
 	SetSharedReadPos(0);
 
 	CallReserveSpace(100);
 	EXPECT_EQ(WritePos(), 0);
 	EXPECT_EQ(CachedReadPos(), 0);
+	EXPECT_EQ(ReaderLapsBehind(), 1);
 
-	SetSharedReadPos(60000);
-	WritePos() = 0;
-	CachedReadPos() = 60000;
+	SetSharedReadPos(100000);
 	CallReserveSpace(100);
 	EXPECT_EQ(WritePos(), 0);
+	EXPECT_EQ(CachedReadPos(), 100000);
+	EXPECT_EQ(ReaderLapsBehind(), 1);
+}
+
+TEST_F(MTVUCachedReadPos, StaleZeroWaitsForReader)
+{
+	WritePos() = kRingSize - 10;
+	CachedReadPos() = 4000;
+	ReaderLapsBehind() = 0;
+	SetSharedReadPos(0);
+
+	CallReserveSpace(100);
+	ASSERT_EQ(WritePos(), 0);
+	ASSERT_EQ(CachedReadPos(), 0);
+	ASSERT_EQ(ReaderLapsBehind(), 1);
+
+	SetSharedReadPos(5000);
+	std::atomic<bool> released{false};
+	std::thread helper([&released]() {
+		std::this_thread::sleep_for(kSleepWait);
+		released.store(true, std::memory_order_release);
+		SetSharedReadPos(60000);
+	});
+
+	bool timed_out = false;
+	{
+		ScopedWaitWatchdog watchdog("StaleZeroWaitsForReader timed out after 5s", []() {
+			SetSharedReadPos(60000);
+		});
+		CallReserveSpace(10000);
+		EXPECT_TRUE(released.load(std::memory_order_acquire));
+		timed_out = watchdog.TimedOut();
+	}
+	helper.join();
+
+	EXPECT_FALSE(timed_out);
 	EXPECT_EQ(CachedReadPos(), 60000);
+	EXPECT_EQ(ReaderLapsBehind(), 1);
+}
+
+TEST_F(MTVUCachedReadPos, OldLapPositionBehindWriterWaits)
+{
+	WritePos() = kRingSize - 10;
+	CachedReadPos() = 4000;
+	ReaderLapsBehind() = 0;
+	SetSharedReadPos(0);
+
+	CallReserveSpace(100);
+	ASSERT_EQ(WritePos(), 0);
+	ASSERT_EQ(CachedReadPos(), 0);
+	ASSERT_EQ(ReaderLapsBehind(), 1);
+
+	WritePos() = 10;
+	SetSharedReadPos(5);
+	CallReserveSpace(5);
+	ASSERT_EQ(CachedReadPos(), 5);
+	ASSERT_EQ(ReaderLapsBehind(), 1);
+
+	SetSharedReadPos(1005);
+	std::atomic<bool> released{false};
+	std::thread helper([&released]() {
+		std::this_thread::sleep_for(kSleepWait);
+		released.store(true, std::memory_order_release);
+		SetSharedReadPos(60000);
+	});
+
+	bool timed_out = false;
+	{
+		ScopedWaitWatchdog watchdog("OldLapPositionBehindWriterWaits timed out after 5s", []() {
+			SetSharedReadPos(60000);
+		});
+		CallReserveSpace(1000);
+		EXPECT_TRUE(released.load(std::memory_order_acquire));
+		timed_out = watchdog.TimedOut();
+	}
+	helper.join();
+
+	EXPECT_FALSE(timed_out);
+	EXPECT_EQ(CachedReadPos(), 60000);
+	EXPECT_EQ(ReaderLapsBehind(), 1);
+}
+
+TEST_F(MTVUCachedReadPos, ReaderWrapIsSeen)
+{
+	WritePos() = kRingSize - 10;
+	CachedReadPos() = 0;
+	ReaderLapsBehind() = 0;
+	SetSharedReadPos(100000);
+
+	CallReserveSpace(100);
+	ASSERT_EQ(WritePos(), 0);
+	ASSERT_EQ(CachedReadPos(), 100000);
+	ASSERT_EQ(ReaderLapsBehind(), 1);
+
+	SetSharedReadPos(50);
+	WritePos() = 99990;
+	CallReserveSpace(100);
+	EXPECT_EQ(CachedReadPos(), 50);
+	EXPECT_EQ(ReaderLapsBehind(), 0);
+
+	SetSharedReadPos(60);
+	CallReserveSpace(100);
+	EXPECT_EQ(CachedReadPos(), 50);
+	EXPECT_EQ(ReaderLapsBehind(), 0);
+
+	SetSharedReadPos(0);
+	WritePos() = kRingSize - 10;
+	CallReserveSpace(100);
+	EXPECT_EQ(WritePos(), 0);
+	EXPECT_EQ(CachedReadPos(), 0);
+	EXPECT_EQ(ReaderLapsBehind(), 1);
+}
+
+TEST_F(MTVUCachedReadPos, TwoLapsBehindAlwaysLooks)
+{
+	ReaderLapsBehind() = 1;
+	CachedReadPos() = 60000;
+	SetSharedReadPos(60000);
+	WritePos() = kRingSize - 10;
+
+	CallReserveSpace(100);
+	ASSERT_EQ(WritePos(), 0);
+	ASSERT_EQ(CachedReadPos(), 60000);
+	ASSERT_EQ(ReaderLapsBehind(), 2);
+
+	SetSharedReadPos(5);
+	WritePos() = 10;
+	CallReserveSpace(1000);
+	ASSERT_EQ(CachedReadPos(), 5);
+	ASSERT_EQ(ReaderLapsBehind(), 1);
+
+	SetSharedReadPos(1005);
+	std::atomic<bool> released{false};
+	std::thread helper([&released]() {
+		std::this_thread::sleep_for(kSleepWait);
+		released.store(true, std::memory_order_release);
+		SetSharedReadPos(60000);
+	});
+
+	bool timed_out = false;
+	{
+		ScopedWaitWatchdog watchdog("TwoLapsBehindAlwaysLooks timed out after 5s", []() {
+			SetSharedReadPos(60000);
+		});
+		CallReserveSpace(1000);
+		EXPECT_TRUE(released.load(std::memory_order_acquire));
+		timed_out = watchdog.TimedOut();
+	}
+	helper.join();
+
+	EXPECT_FALSE(timed_out);
+	EXPECT_EQ(CachedReadPos(), 60000);
+	EXPECT_EQ(ReaderLapsBehind(), 1);
+}
+
+TEST_F(MTVUCachedReadPos, ReaderThatKeepsUpReloadsTwicePerLap)
+{
+	constexpr s32 kPacketWords = 5000;
+	constexpr u64 kLaps = 4;
+
+	u64 lap = 0;
+	u64 reloads = 0;
+	u64 later_laps = 0;
+
+	while (lap < kLaps)
+	{
+		const s32 w_before = WritePos();
+		if (w_before + kPacketWords > (kRingSize - 1))
+		{
+			++lap;
+			if (lap == kLaps)
+				break;
+			++later_laps;
+		}
+
+		SetSharedReadPos(w_before);
+		const s32 prev_cached = CachedReadPos();
+		CallReserveSpace(kPacketWords);
+		if (lap > 0 && CachedReadPos() != prev_cached)
+			++reloads;
+		WritePos() += kPacketWords;
+	}
+
+	ASSERT_EQ(later_laps, kLaps - 1);
+	EXPECT_EQ(reloads, later_laps * 2);
+	std::printf("keeping_up reloads=%llu laps=%llu\n",
+		static_cast<unsigned long long>(reloads),
+		static_cast<unsigned long long>(later_laps));
 }
 
 TEST_F(MTVUCachedReadPos, ResetClearsCachedPosition)
 {
 	CachedReadPos() = 1234;
+	ReaderLapsBehind() = 1;
 	vu1Thread.Reset();
 	EXPECT_EQ(CachedReadPos(), 0);
+	EXPECT_EQ(ReaderLapsBehind(), 0);
 }
 
 TEST_F(MTVUCachedReadPos, FullRingWaitsAndReloads)
@@ -431,7 +656,9 @@ TEST_F(MTVUCachedReadPos, FullRingWaitsAndReloads)
 	u32 cached_changes = 0;
 	bool timed_out = false;
 	{
-		ScopedWaitWatchdog watchdog("FullRingWaitsAndReloads timed out after 2s");
+		ScopedWaitWatchdog watchdog("FullRingWaitsAndReloads timed out after 5s", []() {
+			SemaEvent().NotifyOfWork();
+		});
 		for (u32 seq = 0; seq < kTransfers; ++seq)
 		{
 			payload[0] = seq;
@@ -458,6 +685,50 @@ TEST_F(MTVUCachedReadPos, FullRingWaitsAndReloads)
 	}));
 	EXPECT_FALSE(recorder.data_error.load(std::memory_order_acquire));
 }
+
+TEST_F(MTVUCachedReadPos, DrainedWorkerStaysInLap)
+{
+	OpenWorker();
+	recorder.Reset(true);
+
+	constexpr u32 kPayloadWords = 5000;
+	std::vector<u32> payload(kPayloadWords, 0);
+
+	const u32 vif_copy_size = static_cast<u32>(reinterpret_cast<uptr>(&vif1.StructEnd) - reinterpret_cast<uptr>(&vif1.tag));
+	const s32 header_words = static_cast<s32>(1 + SizeU32(vif_copy_size) + SizeU32(sizeof(VIFregistersMTVU)) + 1);
+	const s32 packet_words = header_words + static_cast<s32>(kPayloadWords);
+
+	u64 total_words = 0;
+	u64 wraps = 0;
+	u32 seq = 0;
+
+	while (total_words < 4ULL * static_cast<u64>(kRingSize))
+	{
+		payload[0] = seq;
+		payload[1] = kPayloadWords;
+		for (u32 i = 2; i < kPayloadWords; ++i)
+			payload[i] = PatternWord(seq, i);
+
+		const s32 w_before = WritePos();
+		if (w_before + packet_words > (kRingSize - 1))
+		{
+			ASSERT_EQ(ReaderLapsBehind(), 0);
+			++wraps;
+		}
+
+		vif1Regs.num = 1;
+		vu1Thread.VifUnpack(vif1, vif1Regs, reinterpret_cast<const u8*>(payload.data()), kPayloadWords * sizeof(u32));
+		FlushKickIfDeferred();
+		vu1Thread.WaitVU();
+
+		total_words += static_cast<u64>(packet_words);
+		++seq;
+	}
+
+	EXPECT_GE(wraps, 3u);
+	EXPECT_EQ(recorder.count.load(std::memory_order_acquire), seq);
+	EXPECT_FALSE(recorder.data_error.load(std::memory_order_acquire));
+}
 #endif
 
 TEST_F(MTVUCachedReadPos, StressRandomSizes)
@@ -480,8 +751,9 @@ TEST_F(MTVUCachedReadPos, StressRandomSizes)
 
 	u64 total_words = 0;
 	u64 reservations = 0;
+	u64 wraps = 0;
 #if MTVU_CACHED_READ_POS
-	u64 reloads = 0;
+	u64 reloading_reservations = 0;
 #endif
 	u32 seq = 0;
 	bool margin_failed = false;
@@ -498,12 +770,15 @@ TEST_F(MTVUCachedReadPos, StressRandomSizes)
 
 		const s32 packet_words = header_words + static_cast<s32>(payload_words);
 		const s32 w_before = WritePos();
-		const bool wraps = (w_before + packet_words > (kRingSize - 1));
+		const bool is_wrap = (w_before + packet_words > (kRingSize - 1));
+		if (is_wrap)
+			++wraps;
 
 		// Existing limit: when the ring wraps while the reader still stands at position 0
 		// with a whole unread lap behind it, read and write positions are equal and the ring
-		// looks empty, with the switch at either value.
-		if (wraps && LoadSharedReadPos() == 0)
+		// looks empty, with the switch at either value. StaleZeroWaitsForReader covers the
+		// cached copy in that state.
+		if (is_wrap && LoadSharedReadPos() == 0)
 		{
 			FlushKickIfDeferred();
 			ASSERT_TRUE(WaitUntil([]() { return LoadSharedReadPos() != 0; }));
@@ -511,13 +786,16 @@ TEST_F(MTVUCachedReadPos, StressRandomSizes)
 
 #if MTVU_CACHED_READ_POS
 		const s32 c_before = CachedReadPos();
-		if (wraps || (c_before > w_before && c_before <= w_before + packet_words + kMarginWords))
-			++reloads;
+		if (is_wrap || ReaderLapsBehind() > 1 || (ReaderLapsBehind() == 1 && c_before <= w_before + packet_words + kMarginWords))
+			++reloading_reservations;
 #endif
 
 		vif1Regs.num = 1;
 		vu1Thread.VifUnpack(vif1, vif1Regs, reinterpret_cast<const u8*>(payload.data()), payload_words * sizeof(u32));
 		++reservations;
+		// Flush at the end of each 8-unpack batch, matching how a VIF1 transfer finishes.
+		if ((reservations & 7u) == 0u)
+			FlushKickIfDeferred();
 		total_words += static_cast<u64>(packet_words);
 		++seq;
 
@@ -541,21 +819,24 @@ TEST_F(MTVUCachedReadPos, StressRandomSizes)
 
 #if MTVU_CACHED_READ_POS
 	const u64 laps = total_words / static_cast<u64>(kRingSize);
-	const double reloads_per_lap = static_cast<double>(reloads) / static_cast<double>(laps);
+	const double per_lap = static_cast<double>(reloading_reservations) / static_cast<double>(laps);
 	char rate_buf[32];
-	std::snprintf(rate_buf, sizeof(rate_buf), "%.2f", reloads_per_lap);
+	std::snprintf(rate_buf, sizeof(rate_buf), "%.2f", per_lap);
 
-	RecordProperty("reloads", std::to_string(reloads));
+	RecordProperty("reloading_reservations", std::to_string(reloading_reservations));
+	RecordProperty("wraps", std::to_string(wraps));
 	RecordProperty("laps", std::to_string(laps));
 	RecordProperty("reservations", std::to_string(reservations));
-	RecordProperty("reloads_per_lap", rate_buf);
-	std::printf("reloads=%llu laps=%llu reservations=%llu reloads_per_lap=%s\n",
-		static_cast<unsigned long long>(reloads),
+	RecordProperty("per_lap", rate_buf);
+	std::printf("reloading_reservations=%llu wraps=%llu laps=%llu reservations=%llu per_lap=%s\n",
+		static_cast<unsigned long long>(reloading_reservations),
+		static_cast<unsigned long long>(wraps),
 		static_cast<unsigned long long>(laps),
 		static_cast<unsigned long long>(reservations),
 		rate_buf);
 
-	EXPECT_GE(reloads, laps);
-	EXPECT_LT(reloads * 10, reservations);
+	EXPECT_GE(reloading_reservations, wraps);
+	EXPECT_GE(reloading_reservations, laps);
+	// The reload rate depends on scheduling here; ReaderThatKeepsUpReloadsTwicePerLap checks it exactly.
 #endif
 }

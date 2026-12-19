@@ -61,6 +61,7 @@ class VU_Thread final {
 	alignas(__cachelinesize) int m_write_pos; // temporary write pos (local to the EE thread)
 #if MTVU_CACHED_READ_POS
 	int m_cached_read_pos = 0; // past value of m_ato_read_pos (EE thread only)
+	int m_reader_laps_behind = 0; // at most this many laps behind the writer (EE thread only)
 #endif
 #if MTVU_NOTIFY_PER_TRANSFER
 	bool m_pending_kick = false; // EE thread only
@@ -71,6 +72,7 @@ class VU_Thread final {
 	int  m_write_pos; // temporary write pos (local to the EE thread)
 #if MTVU_CACHED_READ_POS
 	int m_cached_read_pos = 0; // past value of m_ato_read_pos (EE thread only)
+	int m_reader_laps_behind = 0; // at most this many laps behind the writer (EE thread only)
 #endif
 #if MTVU_NOTIFY_PER_TRANSFER
 	bool m_pending_kick = false; // EE thread only
@@ -159,6 +161,9 @@ public:
 private:
 	void ExecuteRingBuffer();
 
+#if MTVU_CACHED_READ_POS
+	void UpdateCachedReadPos(s32 readPos);
+#endif
 	void WaitOnSize(s32 size);
 	void ReserveSpace(s32 size);
 
@@ -199,6 +204,8 @@ private:
 #if MTVU_CACHED_READ_POS
 		static_assert(offsetof(VU_Thread, m_cached_read_pos) / __cachelinesize == offsetof(VU_Thread, m_write_pos) / __cachelinesize,
 			"m_cached_read_pos must share the cache line of m_write_pos");
+		static_assert(offsetof(VU_Thread, m_reader_laps_behind) / __cachelinesize == offsetof(VU_Thread, m_write_pos) / __cachelinesize,
+			"m_reader_laps_behind must share the cache line of m_write_pos");
 #endif
 		static_assert(offsetof(VU_Thread, semaEvent) % __cachelinesize == 0,
 			"semaEvent must start on a cache line boundary");
