@@ -72,7 +72,7 @@ echo "=== Building & Running PCSX2 Unit Tests (Architecture: $TARGET_ARCH) ==="
 
 # 1. Build common_test
 echo ""
-echo "[1/2] Compiling and running common_test [$TARGET_ARCH]..."
+echo "[1/3] Compiling and running common_test [$TARGET_ARCH]..."
 clang++ -std=c++20 $ARCH_FLAGS \
   -I"$DIR" \
   -I"$DIR/common" \
@@ -113,7 +113,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
 
 # 2. Build core patch_test
 echo ""
-echo "[2/2] Compiling and running core patch_tests [$TARGET_ARCH]..."
+echo "[2/3] Compiling and running core patch_tests [$TARGET_ARCH]..."
 # Compile the unmapped-physical handlers with PCSX2_DEBUG and PCSX2_DEVBUILD so
 # pxFail is live (Assertions.h). Without those macros the old aborting handlers
 # would compile to a no-op and this harness would not pin the regression.
@@ -218,10 +218,65 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/tests/ctest/core/spu2_neon_mix_tests.cpp" \
   "$DIR/tests/ctest/core/audio_stretch_worker_tests.cpp" \
   "$DIR/tests/ctest/core/mtvu_handoff_tests.cpp" \
+  "$DIR/tests/ctest/core/mtvu_pending_kick_tests.cpp" \
   -framework Foundation -framework Cocoa -framework IOKit \
   -o "$BUILD_DIR/core_test"
 
 "$BUILD_DIR/core_test" "${EXTRA_ARGS[@]}"
+
+# 3. Build and run mtvu_thread_test (real VU_Thread + real VIF1transfer)
+echo ""
+echo "[3/3] Compiling and running mtvu_thread_test [$TARGET_ARCH]..."
+for notify_per_transfer in 0 1; do
+  clang++ -std=c++20 $ARCH_FLAGS \
+    -DMTVU_NOTIFY_PER_TRANSFER=$notify_per_transfer \
+    -include "$DIR/pcsx2/PrecompiledHeader.h" \
+    -I"$DIR" \
+    -I"$DIR/common" \
+    -I"$DIR/pcsx2" \
+    -I"$DIR/3rdparty/include" \
+    -I"$DIR/3rdparty/fmt/include" \
+    -I"$DIR/3rdparty/fast_float/include" \
+    -I"$DIR/3rdparty/googletest/googletest/include" \
+    -I"$DIR/3rdparty/googletest/googlemock/include" \
+    -I"$DIR/3rdparty/googletest/googletest" \
+    -I"$DIR/3rdparty/googletest/googlemock" \
+    -I"$DIR/3rdparty/cpuinfo/include" \
+    -I"$DIR/3rdparty/libzip/lib" \
+    -I"$DIR/3rdparty/libzip/msvc" \
+    -I"$DIR/3rdparty/imgui/include" \
+    -I"$DIR/3rdparty/freesurround/include" \
+    -I"$DIR/3rdparty/freesurround/src" \
+    -I"$DIR/3rdparty/soundtouch/soundtouch" \
+    "$DIR/3rdparty/googletest/googletest/src/gtest-all.cc" \
+    "$DIR/3rdparty/googletest/googletest/src/gtest_main.cc" \
+    "$DIR/3rdparty/fmt/src/format.cc" \
+    "$DIR/3rdparty/fmt/src/os.cc" \
+    "$DIR/common/Assertions.cpp" \
+    "$DIR/common/Console.cpp" \
+    "$DIR/common/Error.cpp" \
+    "$DIR/common/FileSystem.cpp" \
+    "$DIR/common/HostSys.cpp" \
+    "$DIR/common/CrashHandler.cpp" \
+    "$DIR/common/MemoryInterface.cpp" \
+    "$DIR/common/ProgressCallback.cpp" \
+    "$DIR/common/Semaphore.cpp" \
+    "$DIR/common/SmallString.cpp" \
+    "$DIR/common/StringUtil.cpp" \
+    "$DIR/common/Timer.cpp" \
+    "$DIR/common/AlignedMalloc.cpp" \
+    "$DIR/common/Darwin/DarwinMisc.cpp" \
+    "$DIR/common/Darwin/DarwinThreads.cpp" \
+    "$DIR/pcsx2/MTVU.cpp" \
+    "$DIR/pcsx2/Vif_Transfer.cpp" \
+    "$DIR/tests/ctest/core/mtvu_thread_stubs.cpp" \
+    "$DIR/tests/ctest/core/mtvu_thread_tests.cpp" \
+    "$DIR/tests/ctest/core/mtvu_thread_flush_tests.cpp" \
+    -framework Foundation -framework Cocoa -framework IOKit \
+    -o "$BUILD_DIR/mtvu_thread_test_${notify_per_transfer}"
+
+  "$BUILD_DIR/mtvu_thread_test_${notify_per_transfer}" "${EXTRA_ARGS[@]}"
+done
 
 
 echo ""

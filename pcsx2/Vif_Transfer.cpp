@@ -4,6 +4,7 @@
 #include "Common.h"
 #include "Vif_Dma.h"
 #include "Vif_Dynarec.h"
+#include "MTVU.h"
 
 //------------------------------------------------------------------
 // VifCode Transfer Interpreter (Vif0/Vif1)
@@ -113,6 +114,11 @@ _vifT static __fi bool vifTransfer(u32 *data, int size, bool TTE) {
 	}
 
 	vifExecQueue(idx);
+
+#if MTVU_NOTIFY_PER_TRANSFER
+	if constexpr (idx == 1)
+		vu1Thread.FlushKick();
+#endif
 
 	return !vifX.vifstalled.enabled;
 }

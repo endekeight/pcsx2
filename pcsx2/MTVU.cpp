@@ -121,6 +121,9 @@ void VU_Thread::Reset()
 	m_write_pos = 0;
 	m_ato_read_pos = 0;
 	m_read_pos = 0;
+#if MTVU_NOTIFY_PER_TRANSFER
+	m_pending_kick = false;
+#endif
 	std::memset(&vif, 0, sizeof(vif));
 	std::memset(&vifRegs, 0, sizeof(vifRegs));
 	for (size_t i = 0; i < 4; ++i)
@@ -431,10 +434,14 @@ void VU_Thread::Get_MTVUChanges()
 
 void VU_Thread::KickStart()
 {
+#if MTVU_NOTIFY_PER_TRANSFER
+	MTVUPendingKick::Kick(semaEvent, m_pending_kick);
+#else
 #if MTVU_NOTIFY_ONLY_WHEN_NEEDED
 	semaEvent.NotifyOfWorkIfNeeded();
 #else
 	semaEvent.NotifyOfWork();
+#endif
 #endif
 }
 
@@ -446,7 +453,11 @@ bool VU_Thread::IsDone()
 void VU_Thread::WaitVU()
 {
 	MTVU_LOG("MTVU - WaitVU!");
+#if MTVU_NOTIFY_PER_TRANSFER
+	MTVUPendingKick::WaitForEmpty(semaEvent, m_pending_kick);
+#else
 	semaEvent.WaitForEmpty();
+#endif
 }
 
 void VU_Thread::ExecuteVU(u32 vu_addr, u32 vif_top, u32 vif_itop, u32 fbrst)
@@ -490,7 +501,11 @@ void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* dat
 	Write(data, size);
 #endif
 	CommitWritePos();
+#if MTVU_NOTIFY_PER_TRANSFER
+	MTVUPendingKick::Defer(m_pending_kick);
+#else
 	KickStart();
+#endif
 }
 
 void VU_Thread::WriteMicroMem(u32 vu_micro_addr, const void* data, u32 size)
