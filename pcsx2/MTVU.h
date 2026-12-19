@@ -27,7 +27,7 @@
 // Wakes the VU1 worker once per VIF1 transfer, or before any wait, instead of once per unpack;
 // class layout depends on it, so every translation unit must see the same value.
 #ifndef MTVU_NOTIFY_PER_TRANSFER
-#define MTVU_NOTIFY_PER_TRANSFER 0
+#define MTVU_NOTIFY_PER_TRANSFER 1
 #endif
 
 #if MTVU_NOTIFY_PER_TRANSFER
