@@ -119,6 +119,9 @@ void VU_Thread::Reset()
 	vuCycleIdx = 0;
 	m_ato_write_pos = 0;
 	m_write_pos = 0;
+#if MTVU_CACHED_READ_POS
+	m_cached_read_pos = 0;
+#endif
 	m_ato_read_pos = 0;
 	m_read_pos = 0;
 #if MTVU_NOTIFY_PER_TRANSFER
@@ -221,9 +224,17 @@ void VU_Thread::ExecuteRingBuffer()
 // Should only be called by ReserveSpace()
 __ri void VU_Thread::WaitOnSize(s32 size)
 {
+#if MTVU_CACHED_READ_POS
+	// The reader only moves forward, so a past position never shows more room than there is.
+	if (m_cached_read_pos <= m_write_pos || m_cached_read_pos > m_write_pos + size + _4kb)
+		return;
+#endif
 	for (;;)
 	{
 		s32 readPos = GetReadPos();
+#if MTVU_CACHED_READ_POS
+		m_cached_read_pos = readPos;
+#endif
 		if (readPos <= m_write_pos)
 			break; // MTVU is reading in back of write_pos
 		// FIXME greg: there is a bug somewhere in the queue pointer
@@ -259,6 +270,10 @@ void VU_Thread::ReserveSpace(s32 size)
 		// Reset local write pointer/position
 		m_write_pos = 0;
 		CommitWritePos();
+#if MTVU_CACHED_READ_POS
+		// A position from the lap that just ended says nothing about the new lap when it is 0.
+		m_cached_read_pos = GetReadPos();
+#endif
 	}
 
 	WaitOnSize(size);

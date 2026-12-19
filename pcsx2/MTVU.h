@@ -30,6 +30,13 @@
 #define MTVU_NOTIFY_PER_TRANSFER 1
 #endif
 
+// Keeps an EE-side copy of the VU1 thread's read position, reloaded when it shows too little room or the ring wraps,
+// so most reservations do not load a cache line the VU1 thread writes; class layout depends on it,
+// so every translation unit must see the same value.
+#ifndef MTVU_CACHED_READ_POS
+#define MTVU_CACHED_READ_POS 0
+#endif
+
 #if MTVU_NOTIFY_PER_TRANSFER
 #include "MTVUPendingKick.h"
 #endif
@@ -52,6 +59,9 @@ class VU_Thread final {
 #if MTVU_SPLIT_RING_LINES
 	alignas(__cachelinesize) int m_read_pos; // temporary read pos (local to the VU thread)
 	alignas(__cachelinesize) int m_write_pos; // temporary write pos (local to the EE thread)
+#if MTVU_CACHED_READ_POS
+	int m_cached_read_pos = 0; // past value of m_ato_read_pos (EE thread only)
+#endif
 #if MTVU_NOTIFY_PER_TRANSFER
 	bool m_pending_kick = false; // EE thread only
 #endif
@@ -59,6 +69,9 @@ class VU_Thread final {
 #else
 	alignas(__cachelinesize) int  m_read_pos; // temporary read pos (local to the VU thread)
 	int  m_write_pos; // temporary write pos (local to the EE thread)
+#if MTVU_CACHED_READ_POS
+	int m_cached_read_pos = 0; // past value of m_ato_read_pos (EE thread only)
+#endif
 #if MTVU_NOTIFY_PER_TRANSFER
 	bool m_pending_kick = false; // EE thread only
 #endif
@@ -183,6 +196,10 @@ private:
 			"m_read_pos must start on a cache line boundary");
 		static_assert(offsetof(VU_Thread, m_write_pos) % __cachelinesize == 0,
 			"m_write_pos must start on a cache line boundary");
+#if MTVU_CACHED_READ_POS
+		static_assert(offsetof(VU_Thread, m_cached_read_pos) / __cachelinesize == offsetof(VU_Thread, m_write_pos) / __cachelinesize,
+			"m_cached_read_pos must share the cache line of m_write_pos");
+#endif
 		static_assert(offsetof(VU_Thread, semaEvent) % __cachelinesize == 0,
 			"semaEvent must start on a cache line boundary");
 		static_assert(offsetof(VU_Thread, vif) % __cachelinesize == 0,
