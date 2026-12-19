@@ -61,6 +61,14 @@ namespace
 		bool hash_mode = true;
 		bool window_started = false;
 		std::chrono::steady_clock::time_point window_start{};
+		u8* decode_buf = nullptr;
+		size_t decode_buf_cap = 0;
+
+		~BurstMemoState()
+		{
+			if (decode_buf)
+				_aligned_free(decode_buf);
+		}
 	};
 
 	BurstMemoState s_burst_memo;
@@ -220,10 +228,22 @@ void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 			const u64 wall_ns = static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(now - s_burst_memo.window_start).count());
 			const auto& c = s_burst_memo.counter.GetCounters();
 			Console.WriteLnFmt(
-				"GSBURST: presents=120 hash={} wall_ns={} copies={} clut_copies={} mip_copies={} failed={} sw_ns={} hash_ns={} bursts={} repeat_bursts={} repeat_ns={} strict_bursts={} strict_ns={} prefix_copies={} prefix_ns={}",
+				"GSBURST: presents=120 hash={} wall_ns={} copies={} clut_copies={} mip_copies={} failed={} sw_ns={} hash_ns={} bursts={} repeat_bursts={} repeat_ns={} strict_bursts={} strict_ns={} prefix_copies={} prefix_ns={} loose_bursts={} loose_ns={} any_copies={} any_ns={} geom_copies={} geom_ns={}",
 				s_burst_memo.hash_mode ? 1 : 0, wall_ns, c.copies, c.clut_copies, c.mip_copies, c.failed,
 				c.sw_ns, c.hash_ns, c.bursts, c.repeat_bursts, c.repeat_ns, c.strict_bursts, c.strict_ns,
-				c.prefix_copies, c.prefix_ns);
+				c.prefix_copies, c.prefix_ns, c.loose_bursts, c.loose_ns, c.any_copies, c.any_ns,
+				c.geom_copies, c.geom_ns);
+			Console.WriteLnFmt(
+				"GSBURSTORD: presents=120 hash={} b0={}/{}/{}/{} b1={}/{}/{}/{} b2={}/{}/{}/{} b3={}/{}/{}/{} b4={}/{}/{}/{} b5={}/{}/{}/{} b6={}/{}/{}/{} b7={}/{}/{}/{}",
+				s_burst_memo.hash_mode ? 1 : 0,
+				c.ord_bursts[0], c.ord_ns[0], c.ord_loose_ns[0], c.ord_any_ns[0],
+				c.ord_bursts[1], c.ord_ns[1], c.ord_loose_ns[1], c.ord_any_ns[1],
+				c.ord_bursts[2], c.ord_ns[2], c.ord_loose_ns[2], c.ord_any_ns[2],
+				c.ord_bursts[3], c.ord_ns[3], c.ord_loose_ns[3], c.ord_any_ns[3],
+				c.ord_bursts[4], c.ord_ns[4], c.ord_loose_ns[4], c.ord_any_ns[4],
+				c.ord_bursts[5], c.ord_ns[5], c.ord_loose_ns[5], c.ord_any_ns[5],
+				c.ord_bursts[6], c.ord_ns[6], c.ord_loose_ns[6], c.ord_any_ns[6],
+				c.ord_bursts[7], c.ord_ns[7], c.ord_loose_ns[7], c.ord_any_ns[7]);
 			s_burst_memo.counter.ResetCounters();
 			s_burst_memo.presents = 0;
 			s_burst_memo.window_start = now;
@@ -2933,28 +2953,46 @@ void GSRendererHW::Draw()
 		u64 packet = 0;
 		u64 read = 0;
 		u64 pre = 0;
+		u64 loose_packet = 0;
+		u64 loose_read = 0;
 		const bool hashed = s_burst_memo.hash_mode;
 		if (hashed)
 		{
 			const auto h0 = std::chrono::steady_clock::now();
+			GSVector4i bbox = GSVector4i(m_vt.m_min.p.floor().xyxy(m_vt.m_max.p.ceil())).rintersect(context->scissor.in);
+			if (m_vt.m_primclass == GS_POINT_CLASS || m_vt.m_primclass == GS_LINE_CLASS)
+			{
+				if (bbox.x == bbox.z)
+					bbox.z++;
+				if (bbox.y == bbox.w)
+					bbox.w++;
+			}
+			const bool sprite = (m_vt.m_primclass == GS_SPRITE_CLASS);
+			const bool linear = m_vt.IsLinear();
+			if (PRIM->TME)
+				CalculatePrimitiveCoversWithoutGaps();
+			const bool mipmap = PRIM->TME && IsMipMapActive();
+
 			packet = GSBurstMemoStats::PacketHash(*context, *m_draw_env, vtx_buff.buff, vtx_buff.next, idx_buff.buff, idx_buff.tail);
+			loose_packet = GSBurstMemoStats::LoosePacketHash(*context, *m_draw_env, vtx_buff.buff, idx_buff.buff, idx_buff.tail, bbox, sprite, linear, mipmap);
 			if (PRIM->TME)
 			{
-				CalculatePrimitiveCoversWithoutGaps();
-				const bool mipmap = IsMipMapActive();
-				const GIFRegTEX0 tex0 = context->GetSizeFixedTEX0(m_vt.m_min.t.xyxy(m_vt.m_max.t), m_vt.IsLinear(), mipmap);
+				const GIFRegTEX0 tex0 = context->GetSizeFixedTEX0(m_vt.m_min.t.xyxy(m_vt.m_max.t), linear, mipmap);
 				if (tex0.TW > 10 || tex0.TH > 10)
 				{
 					// SwPrimRender refuses such sizes.
 					read = GSBlockId::kCombineInit;
+					loose_read = GSBlockId::kCombineInit;
 				}
 				else
 				{
 					const GSLocalMemory::psm_t& tex_psm = GSLocalMemory::m_psm[tex0.PSM];
-					GSVector4i tex_rect = GetTextureMinMax(tex0, context->CLAMP, m_vt.IsLinear(), true).coverage;
+					const GSVector4i exact_rect = GetTextureMinMax(tex0, context->CLAMP, linear, true).coverage;
+					const GSOffset tex_off = m_mem.GetOffset(tex0.TBP0, tex0.TBW, tex0.PSM);
+					GSVector4i tex_rect = exact_rect;
 					if (!tex_rect.rempty())
 						tex_rect = tex_rect.ralign<Align_Outside>(tex_psm.bs);
-					read = HashBurstMemoBlocks(m_mem, m_mem.GetOffset(tex0.TBP0, tex0.TBW, tex0.PSM), tex_rect);
+					read = HashBurstMemoBlocks(m_mem, tex_off, tex_rect);
 					if (tex_psm.pal > 0)
 					{
 						m_mem.m_clut.Read32(context->TEX0, m_draw_env->TEXA);
@@ -2963,15 +3001,56 @@ void GSRendererHW::Draw()
 						pal_stream.Add(reinterpret_cast<const u8*>(static_cast<const u32*>(m_mem.m_clut)), static_cast<size_t>(tex_psm.pal) * sizeof(u32));
 						read = GSBlockId::Combine(read, pal_stream.Finish());
 					}
+					if (!exact_rect.rempty())
+					{
+						const int aligned_w = tex_rect.width();
+						const int aligned_h = tex_rect.height();
+						const int pitch = aligned_w * 4;
+						const size_t needed = static_cast<size_t>(pitch) * static_cast<size_t>(aligned_h);
+						if (needed > s_burst_memo.decode_buf_cap)
+						{
+							const size_t new_cap = std::max<size_t>(needed, 64 * 1024);
+							u8* new_buf = static_cast<u8*>(_aligned_malloc(new_cap, 32));
+							if (new_buf)
+							{
+								if (s_burst_memo.decode_buf)
+									_aligned_free(s_burst_memo.decode_buf);
+								s_burst_memo.decode_buf = new_buf;
+								s_burst_memo.decode_buf_cap = new_cap;
+							}
+						}
+						if (needed <= s_burst_memo.decode_buf_cap)
+						{
+							u8* dst = s_burst_memo.decode_buf;
+							tex_psm.rtx(m_mem, tex_off, tex_rect, dst, pitch, m_draw_env->TEXA);
+
+							const int exact_w = exact_rect.width();
+							const int exact_h = exact_rect.height();
+							const u32 dims[2] = {static_cast<u32>(exact_w), static_cast<u32>(exact_h)};
+							GSBlockId::Stream loose_stream;
+							loose_stream.Reset();
+							loose_stream.Add(reinterpret_cast<const u8*>(dims), sizeof(dims));
+							u8* row_ptr = dst + static_cast<size_t>(exact_rect.top - tex_rect.top) * pitch +
+								static_cast<size_t>(exact_rect.left - tex_rect.left) * 4;
+							const size_t row_bytes = static_cast<size_t>(exact_w) * 4;
+							for (int y = 0; y < exact_h; y++, row_ptr += pitch)
+							{
+								if (!tex0.TCC)
+								{
+									u32* row32 = reinterpret_cast<u32*>(row_ptr);
+									for (int x = 0; x < exact_w; x++)
+										row32[x] &= 0x00ffffffu;
+								}
+								loose_stream.Add(row_ptr, row_bytes);
+							}
+							loose_read = loose_stream.Finish();
+						}
+						else
+						{
+							loose_read = GSBlockId::kCombineInit;
+						}
+					}
 				}
-			}
-			GSVector4i bbox = GSVector4i(m_vt.m_min.p.floor().xyxy(m_vt.m_max.p.ceil())).rintersect(context->scissor.in);
-			if (m_vt.m_primclass == GS_POINT_CLASS || m_vt.m_primclass == GS_LINE_CLASS)
-			{
-				if (bbox.x == bbox.z)
-					bbox.z++;
-				if (bbox.y == bbox.w)
-					bbox.w++;
 			}
 			pre = HashBurstMemoBlocks(m_mem, context->offset.fb, bbox);
 			const auto h1 = std::chrono::steady_clock::now();
@@ -2991,7 +3070,7 @@ void GSRendererHW::Draw()
 				c.clut_copies++;
 			if (IsMipMapActive())
 				c.mip_copies++;
-			s_burst_memo.counter.AddCopy(packet, read, pre, sw_ns, hashed);
+			s_burst_memo.counter.AddCopy(packet, read, pre, sw_ns, hashed, loose_packet, loose_read);
 			burst_memo_scope.ran_copy = true;
 			return true;
 		}

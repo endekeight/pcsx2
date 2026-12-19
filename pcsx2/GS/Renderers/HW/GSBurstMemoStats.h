@@ -41,9 +41,19 @@ namespace GSBurstMemoStats
 			u64 strict_ns = 0;
 			u64 prefix_copies = 0;
 			u64 prefix_ns = 0;
+			u64 loose_bursts = 0;
+			u64 loose_ns = 0;
+			u64 any_copies = 0;
+			u64 any_ns = 0;
+			u64 geom_copies = 0;
+			u64 geom_ns = 0;
+			u64 ord_bursts[8] = {};
+			u64 ord_ns[8] = {};
+			u64 ord_loose_ns[8] = {};
+			u64 ord_any_ns[8] = {};
 		};
 
-		void AddCopy(u64 packet, u64 read, u64 pre, u64 sw_ns, bool hashed)
+		void AddCopy(u64 packet, u64 read, u64 pre, u64 sw_ns, bool hashed, u64 loose_packet = 0, u64 loose_read = 0)
 		{
 			if (!m_burst_open)
 			{
@@ -52,7 +62,9 @@ namespace GSBurstMemoStats
 				m_prefix_active = true;
 				m_chain = GSBlockId::kCombineInit;
 				m_strict_chain = GSBlockId::kCombineInit;
+				m_loose_chain = GSBlockId::kCombineInit;
 				m_burst_sw_ns = 0;
+				m_burst_any_ns = 0;
 				m_burst_prefixes.clear();
 			}
 
@@ -71,6 +83,7 @@ namespace GSBurstMemoStats
 
 			m_chain = GSBlockId::Combine(GSBlockId::Combine(m_chain, packet), read);
 			m_strict_chain = GSBlockId::Combine(GSBlockId::Combine(GSBlockId::Combine(m_strict_chain, packet), read), pre);
+			m_loose_chain = GSBlockId::Combine(GSBlockId::Combine(m_loose_chain, loose_packet), loose_read);
 
 			if (m_prefix_active)
 			{
@@ -88,6 +101,24 @@ namespace GSBurstMemoStats
 
 			if (m_burst_all_hashed)
 				m_burst_prefixes.push_back(m_chain);
+
+			const u64 any_key = GSBlockId::Combine(loose_packet, loose_read);
+			const auto any_it = m_any_history.find(any_key);
+			if (any_it != m_any_history.end() && (m_frame - any_it->second) <= HISTORY)
+			{
+				m_counters.any_copies++;
+				m_counters.any_ns += sw_ns;
+				m_burst_any_ns += sw_ns;
+			}
+			m_any_history[any_key] = m_frame;
+
+			const auto geom_it = m_geom_history.find(loose_packet);
+			if (geom_it != m_geom_history.end() && (m_frame - geom_it->second) <= HISTORY)
+			{
+				m_counters.geom_copies++;
+				m_counters.geom_ns += sw_ns;
+			}
+			m_geom_history[loose_packet] = m_frame;
 		}
 
 		void EndBurst()
@@ -97,6 +128,12 @@ namespace GSBurstMemoStats
 
 			m_burst_open = false;
 			m_counters.bursts++;
+
+			const u32 ord_slot = (m_burst_ord < 7) ? m_burst_ord : 7;
+			m_burst_ord++;
+			m_counters.ord_bursts[ord_slot]++;
+			m_counters.ord_ns[ord_slot] += m_burst_sw_ns;
+			m_counters.ord_any_ns[ord_slot] += m_burst_any_ns;
 
 			if (m_burst_all_hashed)
 			{
@@ -114,10 +151,19 @@ namespace GSBurstMemoStats
 					m_counters.strict_ns += m_burst_sw_ns;
 				}
 
+				const auto loose_it = m_loose_history.find(m_loose_chain);
+				if (loose_it != m_loose_history.end() && (m_frame - loose_it->second) <= HISTORY)
+				{
+					m_counters.loose_bursts++;
+					m_counters.loose_ns += m_burst_sw_ns;
+					m_counters.ord_loose_ns[ord_slot] += m_burst_sw_ns;
+				}
+
 				for (u64 prefix : m_burst_prefixes)
 					m_prefix_history[prefix] = m_frame;
 				m_final_history[m_chain] = m_frame;
 				m_strict_history[m_strict_chain] = m_frame;
+				m_loose_history[m_loose_chain] = m_frame;
 			}
 
 			m_burst_prefixes.clear();
@@ -127,12 +173,19 @@ namespace GSBurstMemoStats
 		{
 			EndBurst();
 
-			if (m_frame_had_copy && !idle)
+			if (m_frame_had_copy)
 			{
-				m_frame++;
-				PruneMap(m_prefix_history);
-				PruneMap(m_final_history);
-				PruneMap(m_strict_history);
+				m_burst_ord = 0;
+				if (!idle)
+				{
+					m_frame++;
+					PruneMap(m_prefix_history);
+					PruneMap(m_final_history);
+					PruneMap(m_strict_history);
+					PruneMap(m_loose_history);
+					PruneMap(m_any_history);
+					PruneMap(m_geom_history);
+				}
 			}
 
 			m_frame_had_copy = false;
@@ -160,13 +213,19 @@ namespace GSBurstMemoStats
 		bool m_burst_open = false;
 		bool m_burst_all_hashed = true;
 		bool m_prefix_active = true;
+		u32 m_burst_ord = 0;
 		u64 m_chain = GSBlockId::kCombineInit;
 		u64 m_strict_chain = GSBlockId::kCombineInit;
+		u64 m_loose_chain = GSBlockId::kCombineInit;
 		u64 m_burst_sw_ns = 0;
+		u64 m_burst_any_ns = 0;
 		std::vector<u64> m_burst_prefixes;
 		std::unordered_map<u64, u64> m_prefix_history;
 		std::unordered_map<u64, u64> m_final_history;
 		std::unordered_map<u64, u64> m_strict_history;
+		std::unordered_map<u64, u64> m_loose_history;
+		std::unordered_map<u64, u64> m_any_history;
+		std::unordered_map<u64, u64> m_geom_history;
 	};
 
 	inline u64 PacketHash(const GSDrawingContext& ctx, const GSDrawingEnvironment& env, const GSVertex* v, u32 nverts, const u16* idx, u32 nindex)
@@ -239,6 +298,177 @@ namespace GSBurstMemoStats
 
 		const u32 counts[2] = {nverts, nindex};
 		stream.Add(reinterpret_cast<const u8*>(counts), sizeof(counts));
+		return stream.Finish();
+	}
+
+	inline u64 LoosePacketHash(const GSDrawingContext& ctx, const GSDrawingEnvironment& env, const GSVertex* v, const u16* idx, u32 nindex, const GSVector4i& box, bool sprite, bool linear, bool mipmap)
+	{
+		const bool ate = ctx.TEST.ATE != 0;
+		const bool date = ctx.TEST.DATE != 0;
+		const bool zte = ctx.TEST.ZTE != 0;
+		const bool dthe = env.DTHE.DTHE != 0;
+		const bool tme = env.PRIM.TME != 0;
+		const bool fge = env.PRIM.FGE != 0;
+		const bool abe = env.PRIM.ABE != 0;
+		const bool fst = tme && (env.PRIM.FST != 0);
+		const u64 dimx = dthe ? (env.DIMX.U64 & 0x7777777777777777ULL) : 0;
+
+		u32 hdr[47] = {};
+		hdr[0] = static_cast<u32>(box.x);
+		hdr[1] = static_cast<u32>(box.y);
+		hdr[2] = static_cast<u32>(box.z);
+		hdr[3] = static_cast<u32>(box.w);
+
+		hdr[4] = ctx.FRAME.FBP;
+		hdr[5] = ctx.FRAME.FBW;
+		hdr[6] = ctx.FRAME.PSM;
+		hdr[7] = ctx.FRAME.FBMSK & GSLocalMemory::m_psm[ctx.FRAME.PSM].fmsk;
+
+		hdr[8] = ate ? 1u : 0u;
+		if (ate)
+		{
+			hdr[9] = ctx.TEST.ATST;
+			hdr[10] = ctx.TEST.AREF;
+			hdr[11] = ctx.TEST.AFAIL;
+		}
+		hdr[12] = date ? 1u : 0u;
+		if (date)
+			hdr[13] = ctx.TEST.DATM;
+		hdr[14] = zte ? 1u : 0u;
+		if (zte)
+			hdr[15] = ctx.TEST.ZTST;
+
+		hdr[16] = ctx.FBA.FBA;
+		hdr[17] = env.SCANMSK.MSK;
+		hdr[18] = env.COLCLAMP.CLAMP;
+		hdr[19] = dthe ? 1u : 0u;
+		hdr[20] = static_cast<u32>(dimx);
+		hdr[21] = static_cast<u32>(dimx >> 32);
+
+		hdr[22] = env.PRIM.PRIM;
+		hdr[23] = tme ? 1u : 0u;
+		hdr[24] = fge ? 1u : 0u;
+		hdr[25] = abe ? 1u : 0u;
+		hdr[26] = env.PRIM.AA1;
+		hdr[27] = fst ? 1u : 0u;
+		hdr[28] = !sprite ? env.PRIM.IIP : 0u;
+
+		if (tme)
+		{
+			hdr[29] = ctx.TEX0.TW;
+			hdr[30] = ctx.TEX0.TH;
+			hdr[31] = ctx.TEX0.TCC;
+			hdr[32] = ctx.TEX0.TFX;
+			hdr[33] = linear ? 1u : 0u;
+			hdr[34] = ctx.CLAMP.WMS;
+			hdr[35] = ctx.CLAMP.WMT;
+			if (ctx.CLAMP.WMS >= 2)
+			{
+				hdr[36] = ctx.CLAMP.MINU;
+				hdr[37] = ctx.CLAMP.MAXU;
+			}
+			if (ctx.CLAMP.WMT >= 2)
+			{
+				hdr[38] = static_cast<u32>(ctx.CLAMP.MINV);
+				hdr[39] = ctx.CLAMP.MAXV;
+			}
+			hdr[40] = mipmap ? 1u : 0u;
+		}
+
+		if (abe)
+		{
+			hdr[41] = ctx.ALPHA.A;
+			hdr[42] = ctx.ALPHA.B;
+			hdr[43] = ctx.ALPHA.C;
+			hdr[44] = ctx.ALPHA.D;
+			if (ctx.ALPHA.C == 2)
+				hdr[45] = ctx.ALPHA.FIX;
+			hdr[46] = env.PABE.PABE;
+		}
+
+		GSBlockId::Stream stream;
+		stream.Reset();
+		stream.Add(reinterpret_cast<const u8*>(hdr), sizeof(hdr));
+
+		if (tme && mipmap)
+		{
+			u32 mip[18] = {};
+			mip[0] = ctx.TEX1.LCM;
+			mip[1] = ctx.TEX1.MXL;
+			mip[2] = ctx.TEX1.MMAG;
+			mip[3] = ctx.TEX1.MMIN;
+			mip[4] = ctx.TEX1.L;
+			mip[5] = static_cast<u32>(ctx.TEX1.K);
+			mip[6] = static_cast<u32>(ctx.MIPTBP1.TBP1);
+			mip[7] = static_cast<u32>(ctx.MIPTBP1.TBW1);
+			mip[8] = static_cast<u32>(ctx.MIPTBP1.TBP2);
+			mip[9] = static_cast<u32>(ctx.MIPTBP1.TBW2);
+			mip[10] = static_cast<u32>(ctx.MIPTBP1.TBP3);
+			mip[11] = static_cast<u32>(ctx.MIPTBP1.TBW3);
+			mip[12] = static_cast<u32>(ctx.MIPTBP2.TBP4);
+			mip[13] = static_cast<u32>(ctx.MIPTBP2.TBW4);
+			mip[14] = static_cast<u32>(ctx.MIPTBP2.TBP5);
+			mip[15] = static_cast<u32>(ctx.MIPTBP2.TBW5);
+			mip[16] = static_cast<u32>(ctx.MIPTBP2.TBP6);
+			mip[17] = static_cast<u32>(ctx.MIPTBP2.TBW6);
+			stream.Add(reinterpret_cast<const u8*>(mip), sizeof(mip));
+		}
+
+		if (fge)
+		{
+			const u32 fogcol = env.FOGCOL.U32[0] & 0xffffffu;
+			stream.Add(reinterpret_cast<const u8*>(&fogcol), sizeof(fogcol));
+		}
+
+		if (zte)
+		{
+			const u32 zbuf[3] = {ctx.ZBUF.ZBP, ctx.ZBUF.PSM, ctx.ZBUF.ZMSK};
+			stream.Add(reinterpret_cast<const u8*>(zbuf), sizeof(zbuf));
+		}
+
+		stream.Add(reinterpret_cast<const u8*>(&nindex), sizeof(nindex));
+
+		const u32 ofx = ctx.XYOFFSET.OFX & 0xffffu;
+		const u32 ofy = ctx.XYOFFSET.OFY & 0xffffu;
+		const u32 z_mask = zte ? (0xffffffffu >> (GSLocalMemory::m_psm[ctx.ZBUF.PSM].fmt * 8)) : 0u;
+		const bool decal = tme && (ctx.TEX0.TFX == TFX_DECAL);
+		const bool tcc = ctx.TEX0.TCC != 0;
+
+		for (u32 i = 0; i < nindex; i++)
+		{
+			const GSVertex& vtx = v[idx[i]];
+			u32 words[8] = {};
+			words[0] = static_cast<u32>(static_cast<s32>(vtx.XYZ.X) - static_cast<s32>(ofx));
+			words[1] = static_cast<u32>(static_cast<s32>(vtx.XYZ.Y) - static_cast<s32>(ofy));
+
+			if (tme)
+			{
+				if (fst)
+					words[2] = vtx.UV & 0x3fff3fffu;
+				else
+					std::memcpy(&words[2], &vtx.ST, sizeof(GIFRegST));
+			}
+
+			if (!(sprite && (i & 1u) == 0))
+			{
+				if (tme && !fst)
+					words[4] = vtx.RGBAQ.U32[1];
+
+				if (decal)
+					words[5] = tcc ? 0u : static_cast<u32>(vtx.RGBAQ.A);
+				else
+					words[5] = vtx.RGBAQ.U32[0];
+
+				if (zte)
+					words[6] = vtx.XYZ.Z & z_mask;
+
+				if (fge)
+					words[7] = vtx.FOG;
+			}
+
+			stream.Add(reinterpret_cast<const u8*>(words), sizeof(words));
+		}
+
 		return stream.Finish();
 	}
 } // namespace GSBurstMemoStats
