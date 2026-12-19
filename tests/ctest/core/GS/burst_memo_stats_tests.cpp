@@ -901,3 +901,153 @@ TEST(BurstMemoStats, OrdinalSlotsResetPerFrameOverflowAndUnhashed)
 	EXPECT_EQ(c.any_copies, 1u);
 	EXPECT_EQ(c.geom_copies, 1u);
 }
+
+TEST(BurstMemoStats, LoosePacketHashIgnoresInactiveDepth)
+{
+	PacketFixture f;
+	f.ctx.TEST.ZTE = 0;
+	const GSVector4i box(0, 0, 16, 16);
+	const u64 h_zte0 = GSBurstMemoStats::LoosePacketHash(f.ctx, f.env, f.verts, f.idx, 2, box, true, false, false);
+
+	f.ctx.TEST.ZTE = 1;
+	f.ctx.TEST.ZTST = ZTST_ALWAYS;
+	f.ctx.ZBUF.ZMSK = 1;
+	f.ctx.ZBUF.ZBP = 0x100;
+	f.ctx.ZBUF.PSM = PSMZ32;
+	f.verts[1].XYZ.Z = 0x123456;
+	const u64 h_inactive = GSBurstMemoStats::LoosePacketHash(f.ctx, f.env, f.verts, f.idx, 2, box, true, false, false);
+	EXPECT_EQ(h_inactive, h_zte0);
+
+	f.verts[1].XYZ.Z = 0x654321;
+	f.ctx.ZBUF.ZBP = 0x200;
+	f.ctx.ZBUF.PSM = PSMZ16;
+	EXPECT_EQ(GSBurstMemoStats::LoosePacketHash(f.ctx, f.env, f.verts, f.idx, 2, box, true, false, false), h_zte0);
+
+	// With ZMSK=0, depth is active and changes in Z, ZBP, or ZBUF.PSM change the hash.
+	f.ctx.ZBUF.ZMSK = 0;
+	const u64 h_zmsk0 = GSBurstMemoStats::LoosePacketHash(f.ctx, f.env, f.verts, f.idx, 2, box, true, false, false);
+	EXPECT_NE(h_zmsk0, h_zte0);
+	f.verts[1].XYZ.Z = 0x111111;
+	EXPECT_NE(GSBurstMemoStats::LoosePacketHash(f.ctx, f.env, f.verts, f.idx, 2, box, true, false, false), h_zmsk0);
+	f.verts[1].XYZ.Z = 0x654321;
+	f.ctx.ZBUF.ZBP = 0x300;
+	EXPECT_NE(GSBurstMemoStats::LoosePacketHash(f.ctx, f.env, f.verts, f.idx, 2, box, true, false, false), h_zmsk0);
+	f.ctx.ZBUF.ZBP = 0x200;
+	f.ctx.ZBUF.PSM = PSMZ24;
+	EXPECT_NE(GSBurstMemoStats::LoosePacketHash(f.ctx, f.env, f.verts, f.idx, 2, box, true, false, false), h_zmsk0);
+
+	// With ZMSK=1 and ZTST != ZTST_ALWAYS, depth is active and changes in Z, ZBP, or ZBUF.PSM change the hash.
+	f.ctx.ZBUF.ZMSK = 1;
+	f.ctx.TEST.ZTST = ZTST_GEQUAL;
+	f.ctx.ZBUF.PSM = PSMZ32;
+	const u64 h_gequal = GSBurstMemoStats::LoosePacketHash(f.ctx, f.env, f.verts, f.idx, 2, box, true, false, false);
+	EXPECT_NE(h_gequal, h_zte0);
+	f.verts[1].XYZ.Z = 0x222222;
+	EXPECT_NE(GSBurstMemoStats::LoosePacketHash(f.ctx, f.env, f.verts, f.idx, 2, box, true, false, false), h_gequal);
+}
+
+TEST(BurstMemoStats, OutputHashProperties)
+{
+	const GSVector4i box(10, 20, 14, 24); // 4x4
+	const GSVector4i rects[1] = {GSVector4i(11, 21, 13, 23)};
+	u32 pixels[16] = {};
+	for (u32 i = 0; i < 16; i++)
+		pixels[i] = 0x11223344u + i;
+
+	const u32 keep_mask = 0x00ffffffu;
+	const u64 base = GSBurstMemoStats::OutputHash(box, rects, 1, pixels, 4, keep_mask);
+
+	// Uncovered pixel change keeps hash.
+	u32 uncovered_pixels[16];
+	std::memcpy(uncovered_pixels, pixels, sizeof(pixels));
+	uncovered_pixels[0] ^= 0x00555555u;
+	EXPECT_EQ(GSBurstMemoStats::OutputHash(box, rects, 1, uncovered_pixels, 4, keep_mask), base);
+
+	// Masked-bit change keeps hash.
+	u32 masked_pixels[16];
+	std::memcpy(masked_pixels, pixels, sizeof(pixels));
+	masked_pixels[5] ^= 0xff000000u; // covered pixel (1,1), alpha masked out
+	EXPECT_EQ(GSBurstMemoStats::OutputHash(box, rects, 1, masked_pixels, 4, keep_mask), base);
+
+	// Covered pixel change changes hash.
+	u32 covered_pixels[16];
+	std::memcpy(covered_pixels, pixels, sizeof(pixels));
+	covered_pixels[5] ^= 0x00000001u;
+	EXPECT_NE(GSBurstMemoStats::OutputHash(box, rects, 1, covered_pixels, 4, keep_mask), base);
+
+	// Moved box (and moved rect by same offset) keeps hash.
+	const GSVector4i moved_box(100, 200, 104, 204);
+	const GSVector4i moved_rects[1] = {GSVector4i(101, 201, 103, 203)};
+	EXPECT_EQ(GSBurstMemoStats::OutputHash(moved_box, moved_rects, 1, pixels, 4, keep_mask), base);
+
+	// Overlapping rectangles count a pixel once.
+	const GSVector4i overlap_rects[2] = {
+		GSVector4i(11, 21, 13, 23),
+		GSVector4i(11, 21, 13, 23),
+	};
+	EXPECT_EQ(GSBurstMemoStats::OutputHash(box, overlap_rects, 2, pixels, 4, keep_mask), base);
+
+	const GSVector4i split_rects[2] = {
+		GSVector4i(11, 21, 12, 23),
+		GSVector4i(12, 21, 13, 23),
+	};
+	EXPECT_EQ(GSBurstMemoStats::OutputHash(box, split_rects, 2, pixels, 4, keep_mask), base);
+}
+
+TEST(BurstMemoStats, OutputKeepMaskFormats)
+{
+	GSLocalMemory mem_init;
+	(void)mem_init;
+	EXPECT_EQ(GSBurstMemoStats::OutputKeepMask(PSMCT32, 0x00ff0000u), 0xff00ffffu);
+	EXPECT_EQ(GSBurstMemoStats::OutputKeepMask(PSMCT24, 0x00000000u), 0x00ffffffu);
+	EXPECT_EQ(GSBurstMemoStats::OutputKeepMask(PSMCT16, 0x00000000u), 0xfff8f8f8u);
+	EXPECT_EQ(GSBurstMemoStats::OutputKeepMask(PSMCT16, 0x80000000u), 0x00f8f8f8u);
+	EXPECT_EQ(GSBurstMemoStats::OutputKeepMask(PSMCT16, 0x00f80000u), 0xff00f8f8u);
+}
+
+TEST(BurstMemoStats, OutputCountersAndUnsureMatching)
+{
+	GSBurstMemoStats::RepeatCounter counter;
+
+	// Frame 0: burst of 2 copies (second is unsure).
+	counter.AddCopy(1, 2, 3, 100, true, 10, 20, 1000, false);
+	counter.AddCopy(4, 5, 6, 200, true, 30, 40, 2000, true);
+	counter.EndFrame(false);
+
+	auto c = counter.GetCounters();
+	EXPECT_EQ(c.unsure_copies, 1u);
+	EXPECT_EQ(c.unsure_ns, 200u);
+	EXPECT_EQ(c.out_any_copies, 1u);
+	EXPECT_EQ(c.out_any_ns, 200u);
+	EXPECT_EQ(c.out_bursts, 0u);
+
+	// Frame 1: burst of 2 copies with different loose keys, position 0 matches out_hash=1000, position 1 matches unsure.
+	counter.AddCopy(7, 8, 9, 150, true, 11, 21, 1000, false);
+	counter.AddCopy(10, 11, 12, 250, true, 31, 41, 9999, false);
+	counter.EndFrame(false);
+
+	c = counter.GetCounters();
+	EXPECT_EQ(c.out_bursts, 1u);
+	EXPECT_EQ(c.out_ns, 400u);
+	EXPECT_EQ(c.out_any_copies, 3u);
+	EXPECT_EQ(c.out_any_ns, 600u);
+	EXPECT_EQ(c.ord_out_ns[0], 400u);
+	EXPECT_EQ(c.ord_out_any_ns[0], 600u);
+}
+
+TEST(BurstMemoStats, LooseRepeatIsAlsoOutRepeatForIdenticalDraws)
+{
+	GSBurstMemoStats::RepeatCounter counter;
+
+	counter.AddCopy(1, 2, 3, 100, true, 500, 600, 700, false);
+	counter.EndFrame(false);
+
+	counter.AddCopy(1, 2, 3, 150, true, 500, 600, 700, false);
+	counter.EndFrame(false);
+
+	const auto& c = counter.GetCounters();
+	EXPECT_EQ(c.loose_bursts, 1u);
+	EXPECT_EQ(c.out_bursts, 1u);
+	EXPECT_EQ(c.loose_ns, 150u);
+	EXPECT_EQ(c.out_ns, 150u);
+}

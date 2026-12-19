@@ -15,6 +15,7 @@
 #include "GS/GSRegs.h"
 #include "GS/Renderers/Common/GSVertex.h"
 
+#include <algorithm>
 #include <cstring>
 #include <unordered_map>
 #include <vector>
@@ -47,13 +48,21 @@ namespace GSBurstMemoStats
 			u64 any_ns = 0;
 			u64 geom_copies = 0;
 			u64 geom_ns = 0;
+			u64 out_bursts = 0;
+			u64 out_ns = 0;
+			u64 out_any_copies = 0;
+			u64 out_any_ns = 0;
+			u64 unsure_copies = 0;
+			u64 unsure_ns = 0;
 			u64 ord_bursts[8] = {};
 			u64 ord_ns[8] = {};
 			u64 ord_loose_ns[8] = {};
 			u64 ord_any_ns[8] = {};
+			u64 ord_out_ns[8] = {};
+			u64 ord_out_any_ns[8] = {};
 		};
 
-		void AddCopy(u64 packet, u64 read, u64 pre, u64 sw_ns, bool hashed, u64 loose_packet = 0, u64 loose_read = 0)
+		void AddCopy(u64 packet, u64 read, u64 pre, u64 sw_ns, bool hashed, u64 loose_packet = 0, u64 loose_read = 0, u64 out_hash = 0, bool out_unsure = false)
 		{
 			if (!m_burst_open)
 			{
@@ -65,7 +74,9 @@ namespace GSBurstMemoStats
 				m_loose_chain = GSBlockId::kCombineInit;
 				m_burst_sw_ns = 0;
 				m_burst_any_ns = 0;
+				m_burst_out_any_ns = 0;
 				m_burst_prefixes.clear();
+				m_burst_out.clear();
 			}
 
 			m_counters.copies++;
@@ -119,6 +130,37 @@ namespace GSBurstMemoStats
 				m_counters.geom_ns += sw_ns;
 			}
 			m_geom_history[loose_packet] = m_frame;
+
+			if (out_unsure)
+			{
+				m_counters.unsure_copies++;
+				m_counters.unsure_ns += sw_ns;
+			}
+
+			bool out_any_hit = out_unsure || (m_has_last_unsure && (m_frame - m_last_unsure_frame) <= HISTORY);
+			if (!out_any_hit)
+			{
+				const auto out_any_it = m_out_any_history.find(out_hash);
+				if (out_any_it != m_out_any_history.end() && (m_frame - out_any_it->second) <= HISTORY)
+					out_any_hit = true;
+			}
+			if (out_any_hit)
+			{
+				m_counters.out_any_copies++;
+				m_counters.out_any_ns += sw_ns;
+				m_burst_out_any_ns += sw_ns;
+			}
+			if (out_unsure)
+			{
+				m_has_last_unsure = true;
+				m_last_unsure_frame = m_frame;
+			}
+			else
+			{
+				m_out_any_history[out_hash] = m_frame;
+			}
+
+			m_burst_out.push_back({out_hash, out_unsure});
 		}
 
 		void EndBurst()
@@ -134,6 +176,7 @@ namespace GSBurstMemoStats
 			m_counters.ord_bursts[ord_slot]++;
 			m_counters.ord_ns[ord_slot] += m_burst_sw_ns;
 			m_counters.ord_any_ns[ord_slot] += m_burst_any_ns;
+			m_counters.ord_out_any_ns[ord_slot] += m_burst_out_any_ns;
 
 			if (m_burst_all_hashed)
 			{
@@ -159,6 +202,30 @@ namespace GSBurstMemoStats
 					m_counters.ord_loose_ns[ord_slot] += m_burst_sw_ns;
 				}
 
+				auto& bucket = m_out_burst_history[m_burst_out.size()];
+				for (const auto& eb : bucket)
+				{
+					if ((m_frame - eb.frame) > HISTORY)
+						continue;
+					bool match = true;
+					for (size_t k = 0; k < m_burst_out.size(); k++)
+					{
+						if (!m_burst_out[k].unsure && !eb.copies[k].unsure && m_burst_out[k].hash != eb.copies[k].hash)
+						{
+							match = false;
+							break;
+						}
+					}
+					if (match)
+					{
+						m_counters.out_bursts++;
+						m_counters.out_ns += m_burst_sw_ns;
+						m_counters.ord_out_ns[ord_slot] += m_burst_sw_ns;
+						break;
+					}
+				}
+				bucket.push_back({m_frame, m_burst_out});
+
 				for (u64 prefix : m_burst_prefixes)
 					m_prefix_history[prefix] = m_frame;
 				m_final_history[m_chain] = m_frame;
@@ -167,6 +234,7 @@ namespace GSBurstMemoStats
 			}
 
 			m_burst_prefixes.clear();
+			m_burst_out.clear();
 		}
 
 		void EndFrame(bool idle)
@@ -185,6 +253,20 @@ namespace GSBurstMemoStats
 					PruneMap(m_loose_history);
 					PruneMap(m_any_history);
 					PruneMap(m_geom_history);
+					PruneMap(m_out_any_history);
+					for (auto it = m_out_burst_history.begin(); it != m_out_burst_history.end();)
+					{
+						auto& vec = it->second;
+						vec.erase(
+							std::remove_if(vec.begin(), vec.end(), [this](const OutBurstEntry& e) {
+								return (m_frame - e.frame) > HISTORY;
+							}),
+							vec.end());
+						if (vec.empty())
+							it = m_out_burst_history.erase(it);
+						else
+							++it;
+					}
 				}
 			}
 
@@ -194,6 +276,10 @@ namespace GSBurstMemoStats
 		Counters& GetCounters() { return m_counters; }
 
 		void ResetCounters() { m_counters = {}; }
+
+		u32 CurrentSlot() const { return (m_burst_ord < 7) ? m_burst_ord : 7; }
+
+		u64 Frame() const { return m_frame; }
 
 	private:
 		void PruneMap(std::unordered_map<u64, u64>& map)
@@ -207,25 +293,43 @@ namespace GSBurstMemoStats
 			}
 		}
 
+		struct OutEntry
+		{
+			u64 hash;
+			bool unsure;
+		};
+
+		struct OutBurstEntry
+		{
+			u64 frame;
+			std::vector<OutEntry> copies;
+		};
+
 		Counters m_counters;
 		u64 m_frame = 0;
 		bool m_frame_had_copy = false;
 		bool m_burst_open = false;
 		bool m_burst_all_hashed = true;
 		bool m_prefix_active = true;
+		bool m_has_last_unsure = false;
 		u32 m_burst_ord = 0;
 		u64 m_chain = GSBlockId::kCombineInit;
 		u64 m_strict_chain = GSBlockId::kCombineInit;
 		u64 m_loose_chain = GSBlockId::kCombineInit;
 		u64 m_burst_sw_ns = 0;
 		u64 m_burst_any_ns = 0;
+		u64 m_burst_out_any_ns = 0;
+		u64 m_last_unsure_frame = 0;
 		std::vector<u64> m_burst_prefixes;
+		std::vector<OutEntry> m_burst_out;
 		std::unordered_map<u64, u64> m_prefix_history;
 		std::unordered_map<u64, u64> m_final_history;
 		std::unordered_map<u64, u64> m_strict_history;
 		std::unordered_map<u64, u64> m_loose_history;
 		std::unordered_map<u64, u64> m_any_history;
 		std::unordered_map<u64, u64> m_geom_history;
+		std::unordered_map<u64, u64> m_out_any_history;
+		std::unordered_map<size_t, std::vector<OutBurstEntry>> m_out_burst_history;
 	};
 
 	inline u64 PacketHash(const GSDrawingContext& ctx, const GSDrawingEnvironment& env, const GSVertex* v, u32 nverts, const u16* idx, u32 nindex)
@@ -301,11 +405,74 @@ namespace GSBurstMemoStats
 		return stream.Finish();
 	}
 
+	inline u32 OutputKeepMask(u32 psm, u32 fbmsk)
+	{
+		const GSLocalMemory::psm_t& info = GSLocalMemory::m_psm[psm];
+		const u32 writable = ~fbmsk;
+		if (info.fmt == GSLocalMemory::PSM_FMT_24)
+			return writable & 0x00ffffffu;
+		if (info.fmt == GSLocalMemory::PSM_FMT_16)
+		{
+			u32 mask = writable & 0x00f8f8f8u;
+			if ((writable & 0x80000000u) != 0)
+				mask |= 0xff000000u;
+			return mask;
+		}
+		return writable & info.fmsk;
+	}
+
+	inline u64 OutputHash(const GSVector4i& box, const GSVector4i* rects, size_t nrects, const u32* pixels, int pitch_pixels, u32 keep_mask)
+	{
+		const int w = std::max(0, box.width());
+		const int h = std::max(0, box.height());
+
+		GSBlockId::Stream stream;
+		stream.Reset();
+		const u32 dims[2] = {static_cast<u32>(w), static_cast<u32>(h)};
+		stream.Add(reinterpret_cast<const u8*>(dims), sizeof(dims));
+
+		if (w == 0 || h == 0)
+			return stream.Finish();
+
+		std::vector<u8> cov(static_cast<size_t>(w) * static_cast<size_t>(h), 0);
+		for (size_t i = 0; i < nrects; i++)
+		{
+			const int rx0 = std::max(0, rects[i].left - box.left);
+			const int rx1 = std::min(w, rects[i].right - box.left);
+			const int ry0 = std::max(0, rects[i].top - box.top);
+			const int ry1 = std::min(h, rects[i].bottom - box.top);
+			if (rx0 < rx1 && ry0 < ry1)
+			{
+				const size_t span = static_cast<size_t>(rx1 - rx0);
+				for (int y = ry0; y < ry1; y++)
+					std::memset(&cov[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(rx0)], 1, span);
+			}
+		}
+
+		stream.Add(cov.data(), cov.size());
+
+		for (int y = 0; y < h; y++)
+		{
+			const u8* cov_row = &cov[static_cast<size_t>(y) * static_cast<size_t>(w)];
+			const u32* px_row = pixels + static_cast<size_t>(y) * static_cast<size_t>(pitch_pixels);
+			for (int x = 0; x < w; x++)
+			{
+				if (cov_row[x])
+				{
+					const u32 val = px_row[x] & keep_mask;
+					stream.Add(reinterpret_cast<const u8*>(&val), sizeof(val));
+				}
+			}
+		}
+
+		return stream.Finish();
+	}
+
 	inline u64 LoosePacketHash(const GSDrawingContext& ctx, const GSDrawingEnvironment& env, const GSVertex* v, const u16* idx, u32 nindex, const GSVector4i& box, bool sprite, bool linear, bool mipmap)
 	{
 		const bool ate = ctx.TEST.ATE != 0;
 		const bool date = ctx.TEST.DATE != 0;
-		const bool zte = ctx.TEST.ZTE != 0;
+		const bool zte = (ctx.TEST.ZTE != 0) && !(ctx.TEST.ZTST == ZTST_ALWAYS && ctx.ZBUF.ZMSK != 0);
 		const bool dthe = env.DTHE.DTHE != 0;
 		const bool tme = env.PRIM.TME != 0;
 		const bool fge = env.PRIM.FGE != 0;
