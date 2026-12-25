@@ -11,6 +11,12 @@
 #include "GS/GSUtil.h"
 #if GS_KICK_CHUNKED
 #include "GS/GSVertexKickChunked.h"
+#if GS_KICK_VECTOR_DECIDE
+#include "GS/GSVertexKickStripDecide.h"
+#endif
+#if GS_KICK_FUSED_PLAN
+#include "GS/GSVertexKickStripWalk.h"
+#endif
 #endif
 
 #include "common/Console.h"
@@ -1799,9 +1805,15 @@ void GSState::KickTriangleStripChunkedSTQRGBAXYZF2(const GIFPackedReg* RESTRICT 
 			carried_xy[1] = m_vertex->xy[(m_vertex->xy_tail - 1) & 3];
 		}
 
+#if GS_KICK_VECTOR_DECIDE && defined(ARCH_ARM64)
+		const GSChunkedKick::DecidedChunk decided = GSChunkedKick::DecideTriangleStripPackedVector(
+			cur_r, chunk_count, carried_xy, carried_count, m_xyof,
+			m_context->scissor.cull, m_scissor_invalid, m_nativeres, aa1_expand);
+#else
 		const GSChunkedKick::DecidedChunk decided = GSChunkedKick::DecideTriangleStripPacked(
 			cur_r, chunk_count, carried_xy, carried_count, m_xyof,
 			m_context->scissor.cull, m_scissor_invalid, m_nativeres, aa1_expand);
+#endif
 
 		const u32 prev_itail = m_index->tail;
 		if (decided.accepted_count > 0 && prev_itail == 0)
@@ -1816,6 +1828,17 @@ void GSState::KickTriangleStripChunkedSTQRGBAXYZF2(const GIFPackedReg* RESTRICT 
 		}
 
 		const bool is_last_chunk = (chunk_count == remaining);
+#if GS_KICK_FUSED_PLAN
+		const GSChunkedKick::StripWalkResult planned = GSChunkedKick::WalkTriangleStripChunk(
+			cur_r, chunk_count, decided.accept, is_last_chunk, m_v.UV, m_xyof, depth_limit,
+			m_vertex->head, m_vertex->tail, m_vertex->next, m_index->tail,
+			m_vertex->buff, m_index->buff, m_vertex->xy, m_vertex->xy_tail, m_v, m_q);
+
+#if GS_KICK_VERIFY
+		if (count_stats)
+			chunk_converted_verts += planned.converted;
+#endif
+#else
 		const GSChunkedKick::PlannedChunk planned = GSChunkedKick::PlanTriangleStrip(
 			decided.accept, chunk_count,
 			m_vertex->head, m_vertex->tail, m_vertex->next, m_index->tail,
@@ -1832,6 +1855,7 @@ void GSState::KickTriangleStripChunkedSTQRGBAXYZF2(const GIFPackedReg* RESTRICT 
 		GSChunkedKick::ConvertTriangleStripChunk(
 			cur_r, chunk_count, planned, m_v.UV, m_xyof, depth_limit,
 			m_vertex->buff, m_vertex->xy, m_vertex->xy_tail, m_v, m_q);
+#endif
 
 #if GS_KICK_FUSED_BOUNDS
 		if (planned.pre_copy_count > 0)

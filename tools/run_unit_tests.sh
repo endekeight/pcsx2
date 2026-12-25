@@ -42,6 +42,10 @@ while [[ $# -gt 0 ]]; do
       echo "  $0 arm64"
       echo "  $0 x86_64"
       echo "  $0 --arch=arm64 --gtest_filter='Path.*'"
+      echo ""
+      echo "Environment variables:"
+      echo "  PCSX2_TEST_DEFINES     Extra -D options passed to core_test compile (e.g. \"-DGS_KICK_VECTOR_DECIDE=1\")"
+      echo "  PCSX2_TEST_BUILD_TAG   Suffix for build directory (\$DIR/build/unittests/<arch>-<tag>)"
       exit 0
       ;;
     *)
@@ -63,8 +67,13 @@ if [[ "$TARGET_ARCH" != "arm64" && "$TARGET_ARCH" != "x86_64" ]]; then
   exit 1
 fi
 
-BUILD_DIR="$DIR/build/unittests/$TARGET_ARCH"
+BUILD_DIR="$DIR/build/unittests/$TARGET_ARCH${PCSX2_TEST_BUILD_TAG:+-$PCSX2_TEST_BUILD_TAG}"
 mkdir -p "$BUILD_DIR"
+
+CORE_TEST_DEFINES=()
+if [[ -n "$PCSX2_TEST_DEFINES" ]]; then
+  read -r -a CORE_TEST_DEFINES <<< "$PCSX2_TEST_DEFINES"
+fi
 
 ARCH_FLAGS="-arch $TARGET_ARCH"
 
@@ -113,7 +122,11 @@ clang++ -std=c++20 $ARCH_FLAGS \
 
 # 2. Build core patch_test
 echo ""
-echo "[2/3] Compiling and running core patch_tests [$TARGET_ARCH]..."
+if [[ -n "$PCSX2_TEST_DEFINES" ]]; then
+  echo "[2/3] Compiling and running core patch_tests [$TARGET_ARCH] ($PCSX2_TEST_DEFINES)..."
+else
+  echo "[2/3] Compiling and running core patch_tests [$TARGET_ARCH]..."
+fi
 # Compile the unmapped-physical handlers with PCSX2_DEBUG and PCSX2_DEVBUILD so
 # pxFail is live (Assertions.h). Without those macros the old aborting handlers
 # would compile to a no-op and this harness would not pin the regression.
@@ -127,6 +140,7 @@ clang++ -std=c++20 $ARCH_FLAGS -c -DPCSX2_DEBUG -DPCSX2_DEVBUILD \
   -o "$BUILD_DIR/vtlbUnmappedPhy.o"
 clang++ -std=c++20 $ARCH_FLAGS \
   -DMTVU_NOTIFY_ONLY_WHEN_NEEDED=1 \
+  ${CORE_TEST_DEFINES[@]+"${CORE_TEST_DEFINES[@]}"} \
   -I"$DIR" \
   -I"$DIR/common" \
   -I"$DIR/pcsx2" \
@@ -208,6 +222,8 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/tests/ctest/core/vtlb_unmapped_phy_tests.cpp" \
   "$DIR/tests/ctest/core/GS/texture_block_index_tests.cpp" \
   "$DIR/tests/ctest/core/GS/kick_chunked_tests.cpp" \
+  "$DIR/tests/ctest/core/GS/kick_strip_decide_tests.cpp" \
+  "$DIR/tests/ctest/core/GS/kick_strip_walk_tests.cpp" \
   "$DIR/tests/ctest/core/GS/gif_tag_has_ad_tests.cpp" \
   "$DIR/tests/ctest/core/GS/auto_flush_arming_tests.cpp" \
   "$DIR/tests/ctest/core/GS/sw_texture_buffer_tests.cpp" \
