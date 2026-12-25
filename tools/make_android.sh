@@ -90,12 +90,16 @@ fi
 
 PGO_MODE="off"
 PGO_FLAGS=""
+# Static functions are otherwise keyed by the absolute source path, so a profile recorded in
+# another folder silently gives them no counts; record and use must agree, and the application
+# build that links these archives must pass the same option.
+PGO_NAME_FLAGS="-mllvm -static-func-full-module-prefix=false"
 PGO_PROFILE_PATH=""
 PGO_PROFILE_ID=""
 
 if [ "$YAAPSE_PGO" = "generate" ]; then
 	PGO_MODE="generate"
-	PGO_FLAGS="-fprofile-generate"
+	PGO_FLAGS="-fprofile-generate $PGO_NAME_FLAGS"
 elif [ "$YAAPSE_PGO" = "use" ]; then
 	if [ -n "$YAAPSE_PGO_PROFILE" ]; then
 		if [[ "$YAAPSE_PGO_PROFILE" = /* ]]; then
@@ -150,7 +154,7 @@ elif [ "$YAAPSE_PGO" = "use" ]; then
 	fi
 
 	PGO_MODE="use"
-	PGO_FLAGS="-fprofile-use=$PGO_PROFILE_ABS -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin"
+	PGO_FLAGS="-fprofile-use=$PGO_PROFILE_ABS $PGO_NAME_FLAGS -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin"
 	PGO_PROFILE_PATH="$PGO_PROFILE_ABS"
 	PGO_PROFILE_ID="${ACTUAL_HASH:0:16}"
 fi
