@@ -211,8 +211,6 @@ namespace GSChunkedKick
 		return result;
 	}
 
-#endif // ARCH_ARM64
-
 	// Caller guarantees xyof.x == xyof.z, xyof.y == xyof.w, and the same for carried_xy
 	// (GSDrawingContext.cpp:98 builds xyof with .xyxy()).
 	// needs proper testing
@@ -227,7 +225,6 @@ namespace GSChunkedKick
 		bool nativeres,
 		bool aa1_expand = false)
 	{
-#if defined(ARCH_ARM64)
 		if (aa1_expand)
 			return DecideTriangleStripPacked(r, count, carried_xy, carried_count, xyof, scissor_cull, scissor_invalid, nativeres, aa1_expand);
 
@@ -239,9 +236,8 @@ namespace GSChunkedKick
 			return DecideTriangleStripVectorImpl<true>(r, n, carried_xy, carried_count, xyof, scissor_cull);
 		else
 			return DecideTriangleStripVectorImpl<false>(r, n, carried_xy, carried_count, xyof, scissor_cull);
-#else
-		return DecideTriangleStripPacked(r, count, carried_xy, carried_count, xyof, scissor_cull, scissor_invalid, nativeres, aa1_expand);
-#endif
 	}
+
+#endif // ARCH_ARM64
 
 } // namespace GSChunkedKick
