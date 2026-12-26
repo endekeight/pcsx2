@@ -466,6 +466,8 @@ set(pcsx2GSHeaders
 	GS/GSRingHeap.h
 	GS/GSState.h
 	GS/GSVertexKickChunked.h
+	GS/GSVertexKickStripDecide.h
+	GS/GSVertexKickStripWalk.h
 	GS/GSTables.h
 	GS/GSUtil.h
 	GS/GSVector.h

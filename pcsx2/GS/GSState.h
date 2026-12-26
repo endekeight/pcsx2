@@ -35,6 +35,16 @@
 #define GS_KICK_ALL_PRIMITIVES 1
 #endif
 
+// Decide four triangle-strip vertices per step in the chunked kick. ARM64 only. Ships 1.
+#ifndef GS_KICK_VECTOR_DECIDE
+#define GS_KICK_VECTOR_DECIDE 1
+#endif
+
+// Plan and convert a triangle-strip chunk in one walk. Ships 1.
+#ifndef GS_KICK_FUSED_PLAN
+#define GS_KICK_FUSED_PLAN 1
+#endif
+
 // Differential verification: compares vertex-kick results against the legacy per-vertex path. Ships 0.
 #ifndef GS_KICK_VERIFY
 #define GS_KICK_VERIFY 0
