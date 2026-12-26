@@ -80,8 +80,7 @@ namespace GSChunkedKick
 		int32x4_t acc_max_x = vdupq_n_s32(INT32_MIN);
 		int32x4_t acc_max_y = vdupq_n_s32(INT32_MIN);
 
-		const auto step = [&](u32 i, uint32x4_t q0, uint32x4_t q1, uint32x4_t q2, uint32x4_t q3, uint32x4_t valid) __attribute__((always_inline))
-		{
+		const auto step = [&](u32 i, uint32x4_t q0, uint32x4_t q1, uint32x4_t q2, uint32x4_t q3, uint32x4_t valid) __attribute__((always_inline)) {
 			const uint32x4_t lo0 = vuzp1q_u32(q0, q1);
 			const uint32x4_t hi0 = vuzp2q_u32(q0, q1);
 			const uint32x4_t lo1 = vuzp1q_u32(q2, q3);
