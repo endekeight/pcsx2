@@ -6148,7 +6148,9 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 	});
 
 #if GS_TC_IVM_WALK_VERIFY
-	if (!target && (m_ivm_verify.calls % 20000) == 0)
+	// Also sample every 100 calls below 20000 so low-walk scenes still report.
+	if (!target && m_ivm_verify.calls != 0 &&
+		((m_ivm_verify.calls % 20000) == 0 || (m_ivm_verify.calls < 20000 && (m_ivm_verify.calls % 100) == 0)))
 	{
 		Console.WriteLnFmt(
 			"GSTCIVMVERIFY: calls={} first={} repeats={} half_later={} second={} mismatches={}",
