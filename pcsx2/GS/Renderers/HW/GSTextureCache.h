@@ -30,6 +30,10 @@ class GSHwHack;
 #ifndef GS_TC_KEEP_SOURCE_STATS
 #define GS_TC_KEEP_SOURCE_STATS 0
 #endif
+// Count-only: what the two source walks after a draw visit, for the GSTCIVM line (C166).
+#ifndef GS_TC_IVM_WORK_STATS
+#define GS_TC_IVM_WORK_STATS 0
+#endif
 #if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
 #include "GS/GSTextureCacheKeepSource.h"
 static_assert(GSTCKeepSource::kPageCount == GS_MAX_PAGES);
@@ -57,6 +61,9 @@ static_assert(GSTCKeepSource::kPageCount == GS_MAX_PAGES);
 
 #if GS_TC_FAST_LOOKUP_VERIFY && !GS_TC_FAST_LOOKUP
 #error GS_TC_FAST_LOOKUP_VERIFY requires GS_TC_FAST_LOOKUP
+#endif
+#if GS_TC_IVM_WORK_STATS && !(GS_TC_KEEP_UNTOUCHED_SOURCE && GS_TC_FAST_LOOKUP)
+#error GS_TC_IVM_WORK_STATS requires GS_TC_KEEP_UNTOUCHED_SOURCE and GS_TC_FAST_LOOKUP
 #endif
 #if GS_TC_FAST_LOOKUP_MUTATE && !GS_TC_FAST_LOOKUP_VERIFY
 #error GS_TC_FAST_LOOKUP_MUTATE requires GS_TC_FAST_LOOKUP_VERIFY
@@ -418,6 +425,9 @@ public:
 		u64 m_keep_draw_visit = 0;
 		GSTCKeepSource::PageBits m_uploaded_pages;
 #endif
+#if GS_TC_IVM_WORK_STATS
+		u64 m_ivm_stats_visit = 0;
+#endif
 
 	public:
 		Source(const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA);
@@ -558,6 +568,38 @@ protected:
 		} layer;
 	} m_keep_source_stats;
 #endif
+#if GS_TC_IVM_WORK_STATS
+	struct IvmWorkStats
+	{
+		u64 calls = 0;
+		u64 w1_pages = 0;
+		u64 w1_visits = 0;
+		u64 w1_distinct = 0;
+		u64 w1_format = 0;
+		u64 w1_no_overlap = 0;
+		u64 w1_kept = 0;
+		u64 w1_removed = 0;
+		u64 w1_rep_failed = 0;
+		u64 w1_rep_stamped = 0;
+		u64 half_first = 0;
+		u64 half_later = 0;
+		u64 half_removed = 0;
+		u64 w2_pages = 0;
+		u64 w2_visits = 0;
+		u64 w2_visits_skip = 0;
+		u64 w2_p2t = 0;
+		u64 w2_p2t_skip = 0;
+		u64 skip_calls = 0;
+		u64 fail_unsettled = 0;
+		u64 fail_pages = 0;
+		u64 fail_both = 0;
+		u64 fail_span = 0;
+		u64 skip_dirty = 0;
+		u64 skip_removed = 0;
+		u64 tt_calls = 0;
+		u64 tt_visits = 0;
+	} m_ivm_stats;
+#endif
 	PaletteMap m_palette_map;
 	SourceMap m_src;
 	u64 m_source_memory_usage = 0;
@@ -641,6 +683,9 @@ public:
 	~GSTextureCache();
 #if GS_TC_KEEP_SOURCE_STATS
 	void PrintKeepSourceStats();
+#endif
+#if GS_TC_IVM_WORK_STATS
+	void PrintIvmWorkStats();
 #endif
 
 	__fi u64 GetHashCacheMemoryUsage() const { return m_hash_cache_memory_usage; }

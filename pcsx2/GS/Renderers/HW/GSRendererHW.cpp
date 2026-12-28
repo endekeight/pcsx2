@@ -137,6 +137,14 @@ void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 		keep_source_presents = 0;
 	}
 #endif
+#if GS_TC_IVM_WORK_STATS
+	static u32 ivm_work_presents = 0;
+	if (++ivm_work_presents >= 120)
+	{
+		g_texture_cache->PrintIvmWorkStats();
+		ivm_work_presents = 0;
+	}
+#endif
 #if GS_DRAW_KIND_STATS
 	s_draw_kind.presents++;
 	if (s_draw_kind.presents >= 120)
