@@ -4,8 +4,12 @@
 #include "GS/GSTextureCacheFastLookup.h"
 #include "GS/GSTextureCacheKeepSource.h"
 #include "GS/GSLocalMemory.h"
+#include "GS/GSUtil.h"
 #include <algorithm>
+#include <array>
 #include <gtest/gtest.h>
+#include <set>
+#include <vector>
 
 using namespace GSTCKeepSource;
 
@@ -74,4 +78,165 @@ TEST(TCIvmWalk, StartBpAboveBpFallsOutsideFirstWalkRange)
 	EXPECT_EQ(w2_first, 1u);
 	EXPECT_EQ(w2_count, 1u);
 	EXPECT_FALSE(PageRangeInside(bp >> 5, static_cast<u32>(std::max(pages, 0)), w2_first, w2_count));
+}
+
+TEST(TCIvmWalk, SharesBitsMatchesGSUtil)
+{
+	for (u32 a = 0; a < 64; a++)
+	{
+		const u32* ptr = GSUtil::HasSharedBitsPtr(a);
+		for (u32 b = 0; b < 64; b++)
+		{
+			EXPECT_EQ(SharesBits(ptr, b), GSUtil::HasSharedBits(a, b));
+			EXPECT_EQ((100u == 100u) && SharesBits(ptr, b), GSUtil::HasSharedBits(100u, a, 100u, b));
+			EXPECT_EQ((100u == 101u) && SharesBits(ptr, b), GSUtil::HasSharedBits(100u, a, 101u, b));
+		}
+	}
+}
+
+TEST(TCIvmWalk, DrawHitsSourceMatchesOriginalExpression)
+{
+	const std::array<u32, 4> psms = {PSMCT32, PSMCT16, PSMT8, PSMT8H};
+	for (u32 draw_psm : psms)
+	{
+		const u32* ptr = GSUtil::HasSharedBitsPtr(draw_psm);
+		for (u32 src_psm : psms)
+		{
+			for (bool target : {false, true})
+			{
+				for (u32 draw_bp : {32u, 64u})
+				{
+					for (u32 from_target_bp : {32u, 64u})
+					{
+						for (u32 start_bp : {40u, 50u, 60u})
+						{
+							for (u32 end_bp : {40u, 45u, 55u, 65u})
+							{
+								const u32 source_bp = 40u;
+								const u32 source_end = 60u;
+								bool end_called = false;
+								const DrawSourceOverlap d = {
+									ptr,
+									src_psm,
+									target,
+									draw_bp,
+									start_bp,
+									end_bp,
+									from_target_bp,
+									source_bp,
+								};
+								const bool got = DrawHitsSource(d, [&]() {
+									end_called = true;
+									return source_end;
+								});
+								const bool expected =
+									(GSUtil::HasSharedBits(draw_psm, src_psm) && (end_bp > source_bp && start_bp < source_end) && !target) ||
+									(GSUtil::HasSharedBits(draw_bp, draw_psm, from_target_bp, src_psm) && target);
+								EXPECT_EQ(got, expected);
+								if (target || !GSUtil::HasSharedBits(draw_psm, src_psm) || end_bp <= source_bp)
+									EXPECT_FALSE(end_called);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+TEST(TCIvmWalk, VisitOnceMatchesPerPageModel)
+{
+	struct ModelSource
+	{
+		u32 id;
+		u32 psm;
+		bool target;
+		u32 from_target_bp;
+		u32 bp;
+		u32 end_bp;
+		bool keep;
+		u64 stamp = 0;
+	};
+
+	std::vector<ModelSource> sources = {
+		{0, PSMCT32, false, 0, 10, 80, false, 0}, // spans multiple pages, removed
+		{1, PSMCT32, false, 0, 10, 80, true, 0},  // spans multiple pages, kept
+		{2, PSMT8H, false, 0, 10, 80, false, 0},  // format mismatch with PSMCT24
+		{3, PSMCT32, true, 32, 0, 96, false, 0},  // target hit
+		{4, PSMCT32, true, 96, 0, 96, false, 0},  // target miss
+	};
+
+	std::array<std::vector<u32>, 4> pages;
+	pages[0] = {0, 1, 2, 3, 4};
+	pages[1] = {0, 1, 2, 3};
+	pages[2] = {1, 3, 4};
+	pages[3] = {0, 4};
+
+	auto run_sim = [&](bool visit_once) {
+		std::vector<ModelSource> s = sources;
+		auto p = pages;
+		u64 serial = 0;
+		struct Draw
+		{
+			u32 bp, start_bp, end_bp, psm;
+		};
+		const std::array<Draw, 2> draws = {{{32, 32, 64, PSMCT24}, {96, 96, 128, PSMCT24}}};
+		std::vector<u32> removed;
+		for (const auto& dr : draws)
+		{
+			serial++;
+			const u32* ptr = GSUtil::HasSharedBitsPtr(dr.psm);
+			for (auto& list : p)
+			{
+				for (size_t idx = 0; idx < list.size();)
+				{
+					ModelSource& src = s[list[idx]];
+					if (visit_once)
+					{
+						if (src.stamp == serial)
+						{
+							idx++;
+							continue;
+						}
+						src.stamp = serial;
+					}
+					const DrawSourceOverlap d = {ptr, src.psm, src.target, dr.bp, dr.start_bp, dr.end_bp, src.from_target_bp, src.bp};
+					if (DrawHitsSource(d, [&]() { return src.end_bp; }))
+					{
+						if (!visit_once)
+						{
+							if (src.stamp == serial)
+							{
+								idx++;
+								continue;
+							}
+							src.stamp = serial;
+						}
+						if (src.keep)
+						{
+							idx++;
+							continue;
+						}
+						removed.push_back(src.id);
+						for (auto& plist : p)
+							std::erase(plist, src.id);
+						continue;
+					}
+					idx++;
+				}
+			}
+		}
+		std::set<u32> kept;
+		for (const auto& plist : p)
+			for (u32 id : plist)
+				kept.insert(id);
+		return std::pair{removed, kept};
+	};
+
+	const auto [rem_once, kept_once] = run_sim(true);
+	const auto [rem_orig, kept_orig] = run_sim(false);
+	EXPECT_EQ(rem_once, rem_orig);
+	EXPECT_EQ(kept_once, kept_orig);
+	EXPECT_EQ(rem_once, (std::vector<u32>{0, 3, 4}));
+	EXPECT_EQ(kept_once, (std::set<u32>{1, 2}));
 }
