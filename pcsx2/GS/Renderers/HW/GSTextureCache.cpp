@@ -5643,6 +5643,10 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 	{
 #if GS_TC_IVM_WALK_VERIFY
 		m_ivm_verify.calls++;
+#if GS_TC_IVM_WALK_MUTATE
+		if (m_ivm_verify.calls == 1001)
+			Console.WriteLnFmt("GSTCIVMVERIFY MUTATE armed calls={}", m_ivm_verify.calls);
+#endif
 #endif
 		const int pages = (end_bp + ((1<<5)-1) - start_bp) >> 5;
 		// Remove Source that have same BP as the render target (color&dss)
