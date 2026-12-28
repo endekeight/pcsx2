@@ -240,3 +240,159 @@ TEST(TCIvmWalk, VisitOnceMatchesPerPageModel)
 	EXPECT_EQ(rem_once, (std::vector<u32>{0, 3, 4}));
 	EXPECT_EQ(kept_once, (std::set<u32>{1, 2}));
 }
+
+TEST(TCIvmWalk, VisitOnceMatchesPerPageModelExtended)
+{
+	struct ModelSource
+	{
+		u32 id;
+		u32 psm;
+		bool target;
+		u32 from_target_bp;
+		u32 bp;
+		u32 end_bp;
+		bool keep;
+		u64 stamp = 0;
+		PageBits drawn_pages;
+	};
+
+	const std::vector<ModelSource> initial_sources = {
+		{0, PSMCT32, false, 0, 10, 80, true, 0, {}},  // kept, spans wrapped pages
+		{1, PSMT8H, false, 0, 10, 130, false, 0, {}},  // format mismatch on draw 0, mutated to PSMCT32 before draw 1
+		{2, PSMCT32, true, 32, 0, 96, false, 0, {}},  // target hit
+		{3, PSMCT32, false, 0, 32, 80, false, 0, {}}, // half-target hit on draw 0
+		{4, PSMCT32, false, 0, 96, 128, false, 0, {}}, // half-target miss on draw 0, hit on draw 1
+	};
+
+	std::array<std::vector<u32>, kPageCount> initial_pages;
+	// Pages wrapping past 511: 510, 511, 512 (% 512 == 0), 513 (% 512 == 1).
+	initial_pages[510] = {0, 1, 2};
+	initial_pages[511] = {0, 1};
+	initial_pages[0] = {0, 2};
+	initial_pages[1] = {1, 2};
+	const std::vector<u32> initial_half_targets = {3, 4};
+
+	auto run_sim = [&](bool visit_once) {
+		std::vector<ModelSource> s = initial_sources;
+		auto p = initial_pages;
+		auto half_targets = initial_half_targets;
+		u64 serial = 0;
+
+		struct Draw
+		{
+			u32 bp, start_bp, end_bp, psm;
+			std::vector<u32> walk_pages;
+		};
+		const std::array<Draw, 2> draws = {{
+			{32, 32, 64, PSMCT24, {510, 511, 512, 513}},
+			{96, 96, 128, PSMCT24, {510, 511, 512, 513}},
+		}};
+		std::vector<u32> removed;
+
+		for (size_t draw_idx = 0; draw_idx < draws.size(); draw_idx++)
+		{
+			if (draw_idx == 1)
+			{
+				// Source created between two calls with stamp 0.
+				const u32 new_id = static_cast<u32>(s.size());
+				s.push_back({new_id, PSMCT32, false, 0, 90, 130, true, 0, {}});
+				p[511].push_back(new_id);
+				p[0].push_back(new_id);
+
+				// Existing source whose format changes between two calls.
+				s[1].psm = PSMCT32;
+			}
+
+			const auto& dr = draws[draw_idx];
+			serial++;
+			const u32* ptr = GSUtil::HasSharedBitsPtr(dr.psm);
+
+			for (size_t page_idx = 0; page_idx < dr.walk_pages.size(); page_idx++)
+			{
+				const u32 raw_page = dr.walk_pages[page_idx];
+				auto& list = p[raw_page % kPageCount];
+				for (size_t idx = 0; idx < list.size();)
+				{
+					ModelSource& src = s[list[idx]];
+					if (visit_once)
+					{
+						if (src.stamp == serial)
+						{
+							idx++;
+							continue;
+						}
+						src.stamp = serial;
+					}
+					const DrawSourceOverlap d = {ptr, src.psm, src.target, dr.bp, dr.start_bp, dr.end_bp, src.from_target_bp, src.bp};
+					if (DrawHitsSource(d, [&]() { return src.end_bp; }))
+					{
+						if (!visit_once)
+						{
+							if (src.stamp == serial)
+							{
+								idx++;
+								continue;
+							}
+							src.stamp = serial;
+						}
+						if (src.keep)
+						{
+							RecordPages(src.drawn_pages, [&](auto&& fn) {
+								for (u32 pg : dr.walk_pages)
+									fn(pg);
+							});
+							idx++;
+							continue;
+						}
+						removed.push_back(src.id);
+						for (auto& plist : p)
+							std::erase(plist, src.id);
+						continue;
+					}
+					idx++;
+				}
+
+				if (!visit_once || page_idx == 0)
+				{
+					for (size_t hidx = 0; hidx < half_targets.size();)
+					{
+						ModelSource& src = s[half_targets[hidx]];
+						const bool half_hit = (src.bp == dr.bp) && SharesBits(ptr, src.psm);
+						if (half_hit)
+						{
+							removed.push_back(src.id);
+							half_targets.erase(half_targets.begin() + hidx);
+							continue;
+						}
+						hidx++;
+					}
+				}
+			}
+		}
+
+		std::set<u32> kept;
+		for (const auto& plist : p)
+			for (u32 id : plist)
+				kept.insert(id);
+		std::vector<std::array<u32, kPageCount / 32>> drawn_words;
+		for (const auto& src : s)
+			drawn_words.push_back(src.drawn_pages.words);
+		return std::tuple{removed, kept, half_targets, drawn_words};
+	};
+
+	const auto [rem_once, kept_once, half_once, drawn_once] = run_sim(true);
+	const auto [rem_orig, kept_orig, half_orig, drawn_orig] = run_sim(false);
+	EXPECT_EQ(rem_once, rem_orig);
+	EXPECT_EQ(kept_once, kept_orig);
+	EXPECT_EQ(half_once, half_orig);
+	EXPECT_EQ(drawn_once, drawn_orig);
+	EXPECT_EQ(rem_once, (std::vector<u32>{2, 3, 1, 4}));
+	EXPECT_EQ(kept_once, (std::set<u32>{0, 5}));
+	EXPECT_TRUE(half_once.empty());
+	// Kept source 0 hit on draw 0 (pages 510, 511, 512->0, 513->1); source 5 created before draw 1 and hit on draw 1.
+	EXPECT_TRUE(drawn_once[0][510 / 32] & (1u << (510 % 32)));
+	EXPECT_TRUE(drawn_once[0][0] & 1u);
+	EXPECT_TRUE(drawn_once[0][0] & 2u);
+	EXPECT_TRUE(drawn_once[5][511 / 32] & (1u << (511 % 32)));
+	EXPECT_TRUE(drawn_once[5][0] & 1u);
+}

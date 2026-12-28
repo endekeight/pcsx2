@@ -6000,9 +6000,6 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 	off.loopPages(rect, [this, &rect, bp, bw, psm, &found
 #if GS_TC_VISIT_SOURCE_ONCE
 		, shared_bits
-#if GS_TC_IVM_WALK_VERIFY
-		, target
-#endif
 #endif
 #if GS_TC_IVM_WORK_STATS
 		, target, &ivm_skip
