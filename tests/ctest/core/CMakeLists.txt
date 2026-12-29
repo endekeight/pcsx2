@@ -34,6 +34,23 @@ target_link_libraries(core_test PUBLIC
 	common
 )
 
+add_pcsx2_test(gs_device_draw_grouping_test
+	GS/gs_device_draw_grouping_tests.cpp
+	GS/GSDeviceDrawGroupingStubs.cpp
+	${CMAKE_SOURCE_DIR}/pcsx2/GS/Renderers/Common/GSDevice.cpp
+	${CMAKE_SOURCE_DIR}/pcsx2/GS/Renderers/Common/GSTexture.cpp
+	${CMAKE_SOURCE_DIR}/pcsx2/GS/GSUtil.cpp
+	${CMAKE_SOURCE_DIR}/pcsx2/GS/GSVector.cpp
+	../TestStubs.cpp
+	StubHost.cpp
+)
+
+target_compile_definitions(gs_device_draw_grouping_test PRIVATE GS_DRAW_GROUPING=1)
+target_link_libraries(gs_device_draw_grouping_test PRIVATE
+	PCSX2_FLAGS
+	common
+)
+
 if(DISABLE_ADVANCE_SIMD AND ARCH_X86)
 	if(WIN32)
 		set(compile_options_avx2 /arch:AVX2)

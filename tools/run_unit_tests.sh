@@ -81,7 +81,7 @@ echo "=== Building & Running PCSX2 Unit Tests (Architecture: $TARGET_ARCH) ==="
 
 # 1. Build common_test
 echo ""
-echo "[1/3] Compiling and running common_test [$TARGET_ARCH]..."
+echo "[1/4] Compiling and running common_test [$TARGET_ARCH]..."
 clang++ -std=c++20 $ARCH_FLAGS \
   -I"$DIR" \
   -I"$DIR/common" \
@@ -123,9 +123,9 @@ clang++ -std=c++20 $ARCH_FLAGS \
 # 2. Build core patch_test
 echo ""
 if [[ -n "$PCSX2_TEST_DEFINES" ]]; then
-  echo "[2/3] Compiling and running core patch_tests [$TARGET_ARCH] ($PCSX2_TEST_DEFINES)..."
+  echo "[2/4] Compiling and running core patch_tests [$TARGET_ARCH] ($PCSX2_TEST_DEFINES)..."
 else
-  echo "[2/3] Compiling and running core patch_tests [$TARGET_ARCH]..."
+  echo "[2/4] Compiling and running core patch_tests [$TARGET_ARCH]..."
 fi
 # Compile the unmapped-physical handlers with PCSX2_DEBUG and PCSX2_DEVBUILD so
 # pxFail is live (Assertions.h). Without those macros the old aborting handlers
@@ -243,7 +243,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
 
 # 3. Build and run mtvu_thread_test (real VU_Thread + real VIF1transfer)
 echo ""
-echo "[3/3] Compiling and running mtvu_thread_test [$TARGET_ARCH]..."
+echo "[3/4] Compiling and running mtvu_thread_test [$TARGET_ARCH]..."
 for notify_per_transfer in 0 1; do
   for cached_read_pos in 0 1; do
     echo "Running mtvu_thread_test (MTVU_NOTIFY_PER_TRANSFER=$notify_per_transfer, MTVU_CACHED_READ_POS=$cached_read_pos)..."
@@ -299,6 +299,56 @@ for notify_per_transfer in 0 1; do
     "$BUILD_DIR/mtvu_thread_test_${notify_per_transfer}_${cached_read_pos}" "${EXTRA_ARGS[@]}"
   done
 done
+
+# 4. Build and run gs_device_draw_grouping_test (real GSDevice.cpp with GS_DRAW_GROUPING=1)
+echo ""
+echo "[4/4] Compiling and running gs_device_draw_grouping_test [$TARGET_ARCH]..."
+clang++ -std=c++20 $ARCH_FLAGS \
+  -DGS_DRAW_GROUPING=1 \
+  -DGS_DEVICE_TEST_STUB_IMGUI \
+  -I"$DIR" \
+  -I"$DIR/common" \
+  -I"$DIR/pcsx2" \
+  -I"$DIR/3rdparty/include" \
+  -I"$DIR/3rdparty/fmt/include" \
+  -I"$DIR/3rdparty/fast_float/include" \
+  -I"$DIR/3rdparty/googletest/googletest/include" \
+  -I"$DIR/3rdparty/googletest/googlemock/include" \
+  -I"$DIR/3rdparty/googletest/googletest" \
+  -I"$DIR/3rdparty/googletest/googlemock" \
+  -I"$DIR/3rdparty/cpuinfo/include" \
+  -I"$DIR/3rdparty/imgui/include" \
+  "$DIR/3rdparty/googletest/googletest/src/gtest-all.cc" \
+  "$DIR/3rdparty/googletest/googletest/src/gtest_main.cc" \
+  "$DIR/3rdparty/fmt/src/format.cc" \
+  "$DIR/3rdparty/fmt/src/os.cc" \
+  "$DIR/common/Assertions.cpp" \
+  "$DIR/common/Console.cpp" \
+  "$DIR/common/Error.cpp" \
+  "$DIR/common/FileSystem.cpp" \
+  "$DIR/common/HostSys.cpp" \
+  "$DIR/common/CrashHandler.cpp" \
+  "$DIR/common/MemoryInterface.cpp" \
+  "$DIR/common/ProgressCallback.cpp" \
+  "$DIR/common/Semaphore.cpp" \
+  "$DIR/common/SmallString.cpp" \
+  "$DIR/common/StringUtil.cpp" \
+  "$DIR/common/Timer.cpp" \
+  "$DIR/common/AlignedMalloc.cpp" \
+  "$DIR/common/Darwin/DarwinMisc.cpp" \
+  "$DIR/common/Darwin/DarwinThreads.cpp" \
+  "$DIR/tests/ctest/TestStubs.cpp" \
+  "$DIR/tests/ctest/core/StubHost.cpp" \
+  "$DIR/pcsx2/GS/Renderers/Common/GSDevice.cpp" \
+  "$DIR/pcsx2/GS/Renderers/Common/GSTexture.cpp" \
+  "$DIR/pcsx2/GS/GSUtil.cpp" \
+  "$DIR/pcsx2/GS/GSVector.cpp" \
+  "$DIR/tests/ctest/core/GS/GSDeviceDrawGroupingStubs.cpp" \
+  "$DIR/tests/ctest/core/GS/gs_device_draw_grouping_tests.cpp" \
+  -framework Foundation -framework Cocoa -framework IOKit \
+  -o "$BUILD_DIR/gs_device_draw_grouping_test"
+
+"$BUILD_DIR/gs_device_draw_grouping_test" "${EXTRA_ARGS[@]}"
 
 
 echo ""
