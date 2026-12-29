@@ -443,11 +443,17 @@ void GSDevice::ThrottlePresentation()
 
 void GSDevice::ClearRenderTarget(GSTexture* t, u32 c)
 {
+#if GS_DRAW_GROUPING
+	FlushHeldDrawsUsing(t);
+#endif
 	t->SetClearColor(c);
 }
 
 void GSDevice::ClearDepth(GSTexture* t, float d)
 {
+#if GS_DRAW_GROUPING
+	FlushHeldDrawsUsing(t);
+#endif
 	t->SetClearDepth(d);
 }
 
@@ -488,6 +494,9 @@ bool GSDevice::ProcessClearsBeforeCopy(GSTexture* sTex, GSTexture* dTex, const b
 
 void GSDevice::InvalidateRenderTarget(GSTexture* t)
 {
+#if GS_DRAW_GROUPING
+	FlushHeldDrawsUsing(t);
+#endif
 	t->SetState(GSTexture::State::Invalidated);
 }
 
@@ -694,6 +703,10 @@ void GSDevice::Recycle(GSTexture* t)
 	if (!t)
 		return;
 
+#if GS_DRAW_GROUPING
+	FlushHeldDrawsUsing(t);
+#endif
+
 	t->SetLastFrameUsed(m_frame);
 	
 #ifdef PCSX2_DEVBUILD
@@ -752,6 +765,9 @@ void GSDevice::AgePool()
 
 void GSDevice::PurgePool()
 {
+#if GS_DRAW_GROUPING
+	FlushHeldDraws();
+#endif
 	for (FastList<GSTexture*>& pool : m_pool)
 	{
 		for (GSTexture* t : pool)
@@ -922,6 +938,9 @@ void GSDevice::SortMultiStretchRects(MultiStretchRect* rects, u32 num_rects)
 
 void GSDevice::ClearCurrent()
 {
+#if GS_DRAW_GROUPING
+	FlushHeldDraws();
+#endif
 	m_current = nullptr;
 
 	delete m_merge;
@@ -938,6 +957,18 @@ void GSDevice::ClearCurrent()
 	m_target_tmp = nullptr;
 	m_cas = nullptr;
 }
+
+#if GS_DRAW_GROUPING
+__noinline void GSDevice::FlushHeldDraws() noexcept
+{
+	DoFlushHeldDraws();
+}
+
+__noinline void GSDevice::FlushHeldDrawsUsing(GSTexture* t) noexcept
+{
+	DoFlushHeldDrawsUsing(t);
+}
+#endif
 
 void GSDevice::Merge(GSTexture* sTex[3], GSVector4* sRect, GSVector4* dRect, const GSVector2i& fs, const GSRegPMODE& PMODE, const GSRegEXTBUF& EXTBUF, u32 c)
 {

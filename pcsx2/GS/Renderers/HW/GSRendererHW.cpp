@@ -2957,7 +2957,7 @@ void GSRendererHW::Draw()
 
 				m_last_rt->UpdateValidity(valid_area);
 
-				g_gs_device->RenderHW(m_conf);
+				g_gs_device->SubmitHW(m_conf);
 
 				if (GSConfig.DumpGSData)
 				{
@@ -9816,7 +9816,7 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 	}
 
 	if (!m_channel_shuffle_width)
-		g_gs_device->RenderHW(m_conf);
+		g_gs_device->SubmitHW(m_conf);
 	else
 		m_last_rt = rt;
 
@@ -11339,7 +11339,7 @@ void GSRendererHW::EndHLEHardwareDraw(bool force_copy_on_hazard /* = false */)
 	                      (!GSDevice::IsDualSourceBlendFactor(config.blend.src_factor) &&
 	                       !GSDevice::IsDualSourceBlendFactor(config.blend.dst_factor));
 
-	g_gs_device->RenderHW(m_conf);
+	g_gs_device->SubmitHW(m_conf);
 
 	if (copy)
 		g_gs_device->Recycle(copy);
