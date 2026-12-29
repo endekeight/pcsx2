@@ -396,6 +396,8 @@ public:
 	void RenderHW(GSHWDrawConfig& config) override;
 #if GS_DRAW_GROUPING
 	void SubmitHW(GSHWDrawConfig& config) override;
+	/// Runs one grouped draw through RenderHW, for a held draw (replay) or one that must run at once.
+	void RunGroupedDraw(GSHWDrawConfig& config, bool replay);
 #endif
 	void FeedbackCopyAndBind(const GSHWDrawConfig& config,
 		GSTexture* rt, GSTexture* rt_clone, GSTexture* ds, GSTexture* ds_clone, const GSVector4i& copyarea);
