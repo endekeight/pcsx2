@@ -345,6 +345,7 @@ clang++ -std=c++20 $ARCH_FLAGS \
   "$DIR/pcsx2/GS/GSVector.cpp" \
   "$DIR/tests/ctest/core/GS/GSDeviceDrawGroupingStubs.cpp" \
   "$DIR/tests/ctest/core/GS/gs_device_draw_grouping_tests.cpp" \
+  "$DIR/tests/ctest/core/GS/gs_device_ds_as_rt_tests.cpp" \
   -framework Foundation -framework Cocoa -framework IOKit \
   -o "$BUILD_DIR/gs_device_draw_grouping_test"
 

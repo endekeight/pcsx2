@@ -36,6 +36,7 @@ target_link_libraries(core_test PUBLIC
 
 add_pcsx2_test(gs_device_draw_grouping_test
 	GS/gs_device_draw_grouping_tests.cpp
+	GS/gs_device_ds_as_rt_tests.cpp
 	GS/GSDeviceDrawGroupingStubs.cpp
 	${CMAKE_SOURCE_DIR}/pcsx2/GS/Renderers/Common/GSDevice.cpp
 	${CMAKE_SOURCE_DIR}/pcsx2/GS/Renderers/Common/GSTexture.cpp

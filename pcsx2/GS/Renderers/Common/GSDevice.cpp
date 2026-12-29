@@ -1143,6 +1143,10 @@ bool GSDevice::ResizeRenderTarget(GSTexture** t, int w, int h, bool preserve_con
 
 void GSDevice::BeginDSAsRT(GSTexture* ds, const GSVector4i& drawarea)
 {
+#if GS_DRAW_GROUPING
+	// Flush before installing m_ds_as_rt so replayed draws do not pick up this target.
+	FlushHeldDraws();
+#endif
 	// Create a temporary RT and copy the area needed for the draw.
 	const int w = ds->GetWidth();
 	const int h = ds->GetHeight();
