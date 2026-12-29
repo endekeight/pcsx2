@@ -36,7 +36,7 @@ class GSHwHack;
 #endif
 // The first source walk after a draw decides on each source once, not once per page (deviation from upstream; C166).
 #ifndef GS_TC_VISIT_SOURCE_ONCE
-#define GS_TC_VISIT_SOURCE_ONCE 0
+#define GS_TC_VISIT_SOURCE_ONCE 1
 #endif
 // Oracle that the once-only decision matches the decision on every repeat visit.
 #ifndef GS_TC_IVM_WALK_VERIFY
