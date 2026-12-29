@@ -1453,6 +1453,20 @@ void GSTextureCache::PrintKeepSourceStats()
 }
 #endif
 
+#if GS_TC_IVM_WORK_STATS
+void GSTextureCache::PrintIvmWorkStats()
+{
+	const auto& s = m_ivm_stats;
+	Console.WriteLnFmt(
+		"GSTCIVM: presents=120 calls={} w1_pages={} w1_visits={} w1_distinct={} w1_format={} w1_no_overlap={} w1_kept={} w1_removed={} w1_rep_failed={} w1_rep_stamped={} half_first={} half_later={} half_removed={} w2_pages={} w2_visits={} w2_visits_skip={} w2_p2t={} w2_p2t_skip={} skip_calls={} fail_unsettled={} fail_pages={} fail_both={} fail_span={} skip_dirty={} skip_removed={} tt_calls={} tt_visits={}",
+		s.calls, s.w1_pages, s.w1_visits, s.w1_distinct, s.w1_format, s.w1_no_overlap, s.w1_kept, s.w1_removed,
+		s.w1_rep_failed, s.w1_rep_stamped, s.half_first, s.half_later, s.half_removed, s.w2_pages, s.w2_visits,
+		s.w2_visits_skip, s.w2_p2t, s.w2_p2t_skip, s.skip_calls, s.fail_unsettled, s.fail_pages, s.fail_both,
+		s.fail_span, s.skip_dirty, s.skip_removed, s.tt_calls, s.tt_visits);
+	m_ivm_stats = {};
+}
+#endif
+
 GSTextureCache::Source* GSTextureCache::LookupSource(const bool is_color, const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA, const GIFRegCLAMP& CLAMP, const GSVector4i& r, const GSVector2i* lod, const bool possible_shuffle, const bool linear, const GIFRegFRAME& frame, bool req_color, bool req_alpha)
 {
 	GL_CACHE("TC: Lookup Source <%d,%d => %d,%d> (0x%x, %s, BW: %u, CBP: 0x%x, TW: %d, TH: %d)", r.x, r.y, r.z, r.w, TEX0.TBP0, GSUtil::GetPSMName(TEX0.PSM), TEX0.TBW, TEX0.CBP, 1 << TEX0.TW, 1 << TEX0.TH);
@@ -5615,23 +5629,54 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 	}
 #endif
 
+#if GS_TC_VISIT_SOURCE_ONCE
+	const u32* const shared_bits = GSUtil::HasSharedBitsPtr(psm);
+#endif
+
+#if GS_TC_IVM_WORK_STATS
+	bool ivm_skip = false;
+	if (target)
+		m_ivm_stats.tt_calls++;
+#endif
+
 	if (!target)
 	{
+#if GS_TC_IVM_WALK_VERIFY
+		m_ivm_verify.calls++;
+#if GS_TC_IVM_WALK_MUTATE
+		if (m_ivm_verify.calls == 1001)
+			Console.WriteLnFmt("GSTCIVMVERIFY MUTATE armed calls={}", m_ivm_verify.calls);
+#endif
+#endif
 		const int pages = (end_bp + ((1<<5)-1) - start_bp) >> 5;
 		// Remove Source that have same BP as the render target (color&dss)
 		/// rendering will dirty the copy
 #if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
 		const GSOffset::PageLooper keep_drawn_pages = off.pageLooperForRect(rect);
+#endif
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS || GS_TC_VISIT_SOURCE_ONCE
 		if (++m_keep_draw_serial == 0)
 		{
 			// Never reached in practice; reset every stamp so none can match the restarted serial.
 			for (Source* s : m_src.m_surfaces)
+			{
 				s->m_keep_draw_visit = 0;
+#if GS_TC_IVM_WORK_STATS
+				s->m_ivm_stats_visit = 0;
+#endif
+			}
 			m_keep_draw_serial = 1;
 		}
 #endif
+#if GS_TC_IVM_WORK_STATS
+		m_ivm_stats.calls++;
+		bool ivm_unsettled = false;
+#endif
 		for (int pgs = 0; pgs < pages; pgs++)
 		{
+#if GS_TC_IVM_WORK_STATS
+			m_ivm_stats.w1_pages++;
+#endif
 #if GS_TC_LOOKUP_STATS
 			m_lookup_stats.ivm_tf_pages_sum++;
 #endif
@@ -5648,13 +5693,101 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 				Source* s = *i;
 				++i;
 
+#if GS_TC_VISIT_SOURCE_ONCE
+				if (s->m_keep_draw_visit == m_keep_draw_serial)
+				{
+#if GS_TC_IVM_WALK_VERIFY
+					m_ivm_verify.repeats++;
+					const bool orig_hit = (GSUtil::HasSharedBits(psm, s->m_TEX0.PSM) && (end_bp > s->m_TEX0.TBP0 && start_bp < s->UnwrappedEndBlock()) && !s->m_target) ||
+						(GSUtil::HasSharedBits(bp, psm, s->m_from_target_TEX0.TBP0, s->m_TEX0.PSM) && s->m_target);
+					if (orig_hit != s->m_ivm_verify_hit)
+					{
+						m_ivm_verify.mismatches++;
+						Console.WriteLn("GSTCIVMVERIFY MISMATCH repeat bp=0x%x psm=0x%x page=%u src_tbp0=0x%x src_psm=0x%x",
+							bp, psm, ((bp >> 5) + pgs) & 0x1ff, s->m_TEX0.TBP0, s->m_TEX0.PSM);
+						pxFailRel("GSTCIVMVERIFY mismatch");
+						std::abort();
+					}
+#endif
+					continue;
+				}
+				s->m_keep_draw_visit = m_keep_draw_serial;
+				const GSTCKeepSource::DrawSourceOverlap overlap = {
+					shared_bits,
+					s->m_TEX0.PSM,
+					s->m_target,
+					bp,
+					start_bp,
+					end_bp,
+					s->m_from_target_TEX0.TBP0,
+					s->m_TEX0.TBP0,
+				};
+				const bool hit = GSTCKeepSource::DrawHitsSource(overlap, [s]() { return s->UnwrappedEndBlock(); });
+#if GS_TC_IVM_WALK_VERIFY
+				m_ivm_verify.first++;
+				const bool orig_hit = (GSUtil::HasSharedBits(psm, s->m_TEX0.PSM) && (end_bp > s->m_TEX0.TBP0 && start_bp < s->UnwrappedEndBlock()) && !s->m_target) ||
+					(GSUtil::HasSharedBits(bp, psm, s->m_from_target_TEX0.TBP0, s->m_TEX0.PSM) && s->m_target);
+				if (hit != orig_hit)
+				{
+					m_ivm_verify.mismatches++;
+					Console.WriteLn("GSTCIVMVERIFY MISMATCH first bp=0x%x psm=0x%x page=%u src_tbp0=0x%x src_psm=0x%x",
+						bp, psm, ((bp >> 5) + pgs) & 0x1ff, s->m_TEX0.TBP0, s->m_TEX0.PSM);
+					pxFailRel("GSTCIVMVERIFY mismatch");
+					std::abort();
+				}
+				s->m_ivm_verify_hit = hit;
+#if GS_TC_IVM_WALK_MUTATE
+				if (m_ivm_verify.calls > 1000)
+					s->m_ivm_verify_hit = !s->m_ivm_verify_hit;
+#endif
+#endif
+				if (hit)
+#else
+#if GS_TC_IVM_WORK_STATS
+				m_ivm_stats.w1_visits++;
+				const bool first_visit = (s->m_ivm_stats_visit != m_keep_draw_serial);
+				if (first_visit)
+				{
+					s->m_ivm_stats_visit = m_keep_draw_serial;
+					m_ivm_stats.w1_distinct++;
+				}
+				const bool shares_format = GSUtil::HasSharedBits(psm, s->m_TEX0.PSM);
+				const bool walk_cond = (shares_format && (end_bp > s->m_TEX0.TBP0 && start_bp < s->UnwrappedEndBlock()) && !s->m_target) ||
+					(GSUtil::HasSharedBits(bp, psm, s->m_from_target_TEX0.TBP0, s->m_TEX0.PSM) && s->m_target);
+				if (!walk_cond)
+				{
+					if (first_visit)
+					{
+						if (!shares_format)
+							m_ivm_stats.w1_format++;
+						else
+							m_ivm_stats.w1_no_overlap++;
+						if (!GSTCKeepSource::SurvivorSettled({shares_format, false, s->m_from_hash_cache != nullptr,
+								GSConfig.UserHacks_DisablePartialInvalidation, s->m_repeating}))
+							ivm_unsettled = true;
+					}
+					else
+					{
+						m_ivm_stats.w1_rep_failed++;
+					}
+				}
+#endif
+
 				if ((GSUtil::HasSharedBits(psm, s->m_TEX0.PSM) && (end_bp > s->m_TEX0.TBP0 && start_bp < s->UnwrappedEndBlock()) && !s->m_target) ||
 					(GSUtil::HasSharedBits(bp, psm, s->m_from_target_TEX0.TBP0, s->m_TEX0.PSM) && s->m_target))
+#endif
 				{
-#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+#if (GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS) && !GS_TC_VISIT_SOURCE_ONCE
 					if (s->m_keep_draw_visit == m_keep_draw_serial)
+					{
+#if GS_TC_IVM_WORK_STATS
+						m_ivm_stats.w1_rep_stamped++;
+#endif
 						continue;
+					}
 					s->m_keep_draw_visit = m_keep_draw_serial;
+#endif
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
 					const GSTCKeepSource::KeepCandidate candidate = {s->m_target, s->m_repeating, s->m_from_hash_cache != nullptr,
 						s->m_complete_layers, s->m_texture ? static_cast<u32>(s->m_texture->GetMipmapLevels()) : 0u,
 						static_cast<u32>(s->m_TEX0.TBW), off.bw()};
@@ -5741,6 +5874,15 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 #if GS_TC_KEEP_SOURCE_STATS
 						m_keep_source_stats.kept++;
 #endif
+#if GS_TC_IVM_WORK_STATS
+						if (first_visit)
+						{
+							m_ivm_stats.w1_kept++;
+							if (!GSTCKeepSource::SurvivorSettled({shares_format, true, s->m_from_hash_cache != nullptr,
+									GSConfig.UserHacks_DisablePartialInvalidation, s->m_repeating}))
+								ivm_unsettled = true;
+						}
+#endif
 						continue;
 					}
 #endif
@@ -5752,12 +5894,20 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 							m_keep_source_stats.draw_removed_t4h++;
 					}
 #endif
+#if GS_TC_IVM_WORK_STATS
+					if (first_visit)
+						m_ivm_stats.w1_removed++;
+#endif
 					m_src.RemoveAt(s);
 				}
 			}
 
 			const u32 bbp = bp + bw * 0x10;
+#if GS_TC_VISIT_SOURCE_ONCE && !GS_TC_IVM_WALK_VERIFY
+			if (pgs == 0 && bw >= 16 && bbp < 16384)
+#else
 			if (bw >= 16 && bbp < 16384)
+#endif
 			{
 				// Detect half of the render target (fix snow engine game)
 				// Target Page (8KB) have always a width of 64 pixels
@@ -5778,13 +5928,72 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 					Source* s = *i;
 					++i;
 
+#if GS_TC_IVM_WORK_STATS
+					if (pgs == 0)
+						m_ivm_stats.half_first++;
+					else
+						m_ivm_stats.half_later++;
+#endif
+
+#if GS_TC_VISIT_SOURCE_ONCE
+					if (pgs == 0)
+					{
+						const bool half_hit = (s->m_TEX0.TBP0 == bbp) && GSTCKeepSource::SharesBits(shared_bits, s->m_TEX0.PSM);
+#if GS_TC_IVM_WALK_VERIFY
+						if (half_hit != GSUtil::HasSharedBits(bbp, psm, s->m_TEX0.TBP0, s->m_TEX0.PSM))
+						{
+							m_ivm_verify.mismatches++;
+							Console.WriteLn("GSTCIVMVERIFY MISMATCH half_first bp=0x%x psm=0x%x page=%u src_tbp0=0x%x src_psm=0x%x",
+								bp, psm, bbp >> 5, s->m_TEX0.TBP0, s->m_TEX0.PSM);
+							pxFailRel("GSTCIVMVERIFY mismatch");
+							std::abort();
+						}
+#endif
+						if (half_hit)
+							m_src.RemoveAt(s);
+					}
+#if GS_TC_IVM_WALK_VERIFY
+					else
+					{
+						m_ivm_verify.half_later++;
+						if (GSUtil::HasSharedBits(bbp, psm, s->m_TEX0.TBP0, s->m_TEX0.PSM))
+						{
+							m_ivm_verify.mismatches++;
+							Console.WriteLn("GSTCIVMVERIFY MISMATCH half_later bp=0x%x psm=0x%x page=%u src_tbp0=0x%x src_psm=0x%x",
+								bp, psm, bbp >> 5, s->m_TEX0.TBP0, s->m_TEX0.PSM);
+							pxFailRel("GSTCIVMVERIFY mismatch");
+							std::abort();
+						}
+					}
+#endif
+#else
 					if (GSUtil::HasSharedBits(bbp, psm, s->m_TEX0.TBP0, s->m_TEX0.PSM))
 					{
+#if GS_TC_IVM_WORK_STATS
+						m_ivm_stats.half_removed++;
+#endif
 						m_src.RemoveAt(s);
 					}
+#endif
 				}
 			}
 		}
+#if GS_TC_IVM_WORK_STATS
+		u32 w2_first = 0, w2_count = 0;
+		const bool span_ok = FastLookupLoopPagesSpan(off, rect, w2_first, w2_count);
+		if (!span_ok)
+			m_ivm_stats.fail_span++;
+		const bool inside = span_ok && GSTCKeepSource::PageRangeInside(bp >> 5, static_cast<u32>(std::max(pages, 0)), w2_first, w2_count);
+		ivm_skip = !ivm_unsettled && inside;
+		if (ivm_skip)
+			m_ivm_stats.skip_calls++;
+		else if (ivm_unsettled && inside)
+			m_ivm_stats.fail_unsettled++;
+		else if (!ivm_unsettled && !inside)
+			m_ivm_stats.fail_pages++;
+		else
+			m_ivm_stats.fail_both++;
+#endif
 	}
 
 	bool found = false;
@@ -5792,7 +6001,18 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 	// But this causes rects to be too big, especially in WRC games, I don't think there's any need to align them here.
 	GSVector4i r = rect;
 
-	off.loopPages(rect, [this, &rect, bp, bw, psm, &found](u32 page) {
+	off.loopPages(rect, [this, &rect, bp, bw, psm, &found
+#if GS_TC_VISIT_SOURCE_ONCE
+		, shared_bits
+#endif
+#if GS_TC_IVM_WORK_STATS
+		, target, &ivm_skip
+#endif
+	](u32 page) {
+#if GS_TC_IVM_WORK_STATS
+		if (!target)
+			m_ivm_stats.w2_pages++;
+#endif
 #if GS_TC_LOOKUP_STATS
 		if (m_lookup_stats_ivm_tf)
 			m_lookup_stats.ivm_tf_pages_sum++;
@@ -5814,7 +6034,36 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 			Source* s = *i;
 			++i;
 
+#if GS_TC_IVM_WORK_STATS
+			if (!target)
+			{
+				m_ivm_stats.w2_visits++;
+				if (ivm_skip)
+					m_ivm_stats.w2_visits_skip++;
+			}
+			else
+			{
+				m_ivm_stats.tt_visits++;
+			}
+#endif
+
+#if GS_TC_VISIT_SOURCE_ONCE
+			const bool shares_w2 = GSTCKeepSource::SharesBits(shared_bits, s->m_TEX0.PSM);
+#if GS_TC_IVM_WALK_VERIFY
+			m_ivm_verify.second++;
+			if (shares_w2 != GSUtil::HasSharedBits(psm, s->m_TEX0.PSM))
+			{
+				m_ivm_verify.mismatches++;
+				Console.WriteLn("GSTCIVMVERIFY MISMATCH second bp=0x%x psm=0x%x page=%u src_tbp0=0x%x src_psm=0x%x",
+					bp, psm, page, s->m_TEX0.TBP0, s->m_TEX0.PSM);
+				pxFailRel("GSTCIVMVERIFY mismatch");
+				std::abort();
+			}
+#endif
+			if (shares_w2)
+#else
 			if (GSUtil::HasSharedBits(psm, s->m_TEX0.PSM))
+#endif
 			{
 				bool b = bp == s->m_TEX0.TBP0;
 
@@ -5826,6 +6075,10 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 					// we can just re-hash and create a new source from the cached texture.
 					if (s->m_from_hash_cache || (GSConfig.UserHacks_DisablePartialInvalidation && s->m_repeating))
 					{
+#if GS_TC_IVM_WORK_STATS
+						if (!target && ivm_skip)
+							m_ivm_stats.skip_removed++;
+#endif
 						m_src.RemoveAt(s);
 					}
 					else
@@ -5837,18 +6090,39 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 							// Invalidate data of input texture
 							if (s->m_repeating)
 							{
+#if GS_TC_IVM_WORK_STATS
+								if (!target)
+								{
+									const u64 p2t_sz = s->m_p2t[page].size();
+									m_ivm_stats.w2_p2t += p2t_sz;
+									if (ivm_skip)
+										m_ivm_stats.w2_p2t_skip += p2t_sz;
+								}
+#endif
 								// Note: very hot path on snowbling engine game
 								for (const GSVector2i& k : s->m_p2t[page])
 								{
+#if GS_TC_IVM_WORK_STATS
+									if (!target && ivm_skip && (valid[k.x] & k.y) != valid[k.x])
+										m_ivm_stats.skip_dirty++;
+#endif
 									valid[k.x] &= k.y;
 								}
 							}
 							else
 							{
+#if GS_TC_IVM_WORK_STATS
+								if (!target && ivm_skip && valid[page] != 0)
+									m_ivm_stats.skip_dirty++;
+#endif
 								valid[page] = 0;
 							}
 						}
 
+#if GS_TC_IVM_WORK_STATS
+						if (!target && ivm_skip && s->m_complete_layers != 0)
+							m_ivm_stats.skip_dirty++;
+#endif
 						s->m_complete_layers = 0;
 					}
 				}
@@ -5862,12 +6136,28 @@ void GSTextureCache::InvalidateVideoMem(const GSOffset& off, const GSVector4i& r
 
 					if (b)
 					{
+#if GS_TC_IVM_WORK_STATS
+						if (!target && ivm_skip)
+							m_ivm_stats.skip_removed++;
+#endif
 						m_src.RemoveAt(s);
 					}
 				}
 			}
 		}
 	});
+
+#if GS_TC_IVM_WALK_VERIFY
+	// Also sample every 100 calls below 20000 so low-walk scenes still report.
+	if (!target && m_ivm_verify.calls != 0 &&
+		((m_ivm_verify.calls % 20000) == 0 || (m_ivm_verify.calls < 20000 && (m_ivm_verify.calls % 100) == 0)))
+	{
+		Console.WriteLnFmt(
+			"GSTCIVMVERIFY: calls={} first={} repeats={} half_later={} second={} mismatches={}",
+			m_ivm_verify.calls, m_ivm_verify.first, m_ivm_verify.repeats,
+			m_ivm_verify.half_later, m_ivm_verify.second, m_ivm_verify.mismatches);
+	}
+#endif
 
 #if GS_TC_FAST_LOOKUP_VERIFY
 	if (!target && m_ns_would_early)

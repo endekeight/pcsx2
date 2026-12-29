@@ -99,4 +99,58 @@ namespace GSTCKeepSource
 	{
 		return !keep_enabled || !eligible;
 	}
+
+	// A source that survives the first walk after a draw is settled when the second walk cannot change it:
+	// its format shares no bits with the draw, or the keep rule kept it and the second walk would not remove it.
+	struct SurvivorState
+	{
+		bool shares_format;
+		bool kept;
+		bool from_hash_cache;
+		bool partial_invalidation_disabled; // UserHacks_DisablePartialInvalidation
+		bool repeating;
+	};
+
+	inline bool SurvivorSettled(const SurvivorState& s)
+	{
+		return !s.shares_format || (s.kept && !s.from_hash_cache && !(s.partial_invalidation_disabled && s.repeating));
+	}
+
+	// True when every page of [inner_first, inner_first + inner_count) lies in the outer range, modulo kPageCount.
+	inline bool PageRangeInside(u32 outer_first, u32 outer_count, u32 inner_first, u32 inner_count)
+	{
+		if (inner_count == 0)
+			return true;
+		if (outer_count >= kPageCount)
+			return true;
+		const u32 offset = (inner_first - outer_first) % kPageCount;
+		return offset < outer_count && inner_count <= outer_count - offset;
+	}
+
+	inline bool SharesBits(const u32* shared_bits, u32 psm)
+	{
+		return (shared_bits[psm >> 5] & (1u << (psm & 0x1f))) == 0;
+	}
+
+	struct DrawSourceOverlap
+	{
+		const u32* shared_bits;
+		u32 source_psm;
+		bool target;
+		u32 draw_bp;
+		u32 start_bp;
+		u32 end_bp;
+		u32 from_target_bp;
+		u32 source_bp;
+	};
+
+	template <typename GetSourceEndBlock>
+	inline bool DrawHitsSource(const DrawSourceOverlap& d, GetSourceEndBlock&& get_source_end_bp)
+	{
+		if (!SharesBits(d.shared_bits, d.source_psm))
+			return false;
+		if (d.target)
+			return d.from_target_bp == d.draw_bp;
+		return d.end_bp > d.source_bp && d.start_bp < get_source_end_bp();
+	}
 } // namespace GSTCKeepSource

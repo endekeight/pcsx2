@@ -30,7 +30,23 @@ class GSHwHack;
 #ifndef GS_TC_KEEP_SOURCE_STATS
 #define GS_TC_KEEP_SOURCE_STATS 0
 #endif
-#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+// Count-only: what the two source walks after a draw visit, for the GSTCIVM line (C166).
+#ifndef GS_TC_IVM_WORK_STATS
+#define GS_TC_IVM_WORK_STATS 0
+#endif
+// The first source walk after a draw decides on each source once, not once per page (deviation from upstream; C166).
+#ifndef GS_TC_VISIT_SOURCE_ONCE
+#define GS_TC_VISIT_SOURCE_ONCE 1
+#endif
+// Oracle that the once-only decision matches the decision on every repeat visit.
+#ifndef GS_TC_IVM_WALK_VERIFY
+#define GS_TC_IVM_WALK_VERIFY 0
+#endif
+// 1 makes the verify check fire.
+#ifndef GS_TC_IVM_WALK_MUTATE
+#define GS_TC_IVM_WALK_MUTATE 0
+#endif
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS || GS_TC_VISIT_SOURCE_ONCE
 #include "GS/GSTextureCacheKeepSource.h"
 static_assert(GSTCKeepSource::kPageCount == GS_MAX_PAGES);
 #endif
@@ -57,6 +73,21 @@ static_assert(GSTCKeepSource::kPageCount == GS_MAX_PAGES);
 
 #if GS_TC_FAST_LOOKUP_VERIFY && !GS_TC_FAST_LOOKUP
 #error GS_TC_FAST_LOOKUP_VERIFY requires GS_TC_FAST_LOOKUP
+#endif
+#if GS_TC_IVM_WORK_STATS && !(GS_TC_KEEP_UNTOUCHED_SOURCE && GS_TC_FAST_LOOKUP)
+#error GS_TC_IVM_WORK_STATS requires GS_TC_KEEP_UNTOUCHED_SOURCE and GS_TC_FAST_LOOKUP
+#endif
+#if GS_TC_IVM_WORK_STATS && GS_TC_VISIT_SOURCE_ONCE
+#error GS_TC_IVM_WORK_STATS cannot be combined with GS_TC_VISIT_SOURCE_ONCE
+#endif
+#if GS_TC_IVM_WALK_VERIFY && !GS_TC_VISIT_SOURCE_ONCE
+#error GS_TC_IVM_WALK_VERIFY requires GS_TC_VISIT_SOURCE_ONCE
+#endif
+#if GS_TC_IVM_WALK_VERIFY && defined(NDEBUG)
+#error GS_TC_IVM_WALK_VERIFY is not for a build with NDEBUG
+#endif
+#if GS_TC_IVM_WALK_MUTATE && !GS_TC_IVM_WALK_VERIFY
+#error GS_TC_IVM_WALK_MUTATE requires GS_TC_IVM_WALK_VERIFY
 #endif
 #if GS_TC_FAST_LOOKUP_MUTATE && !GS_TC_FAST_LOOKUP_VERIFY
 #error GS_TC_FAST_LOOKUP_MUTATE requires GS_TC_FAST_LOOKUP_VERIFY
@@ -385,6 +416,12 @@ public:
 		void Flush(u32 count, int layer, const GSOffset& off);
 
 	public:
+#if GS_TC_VISIT_SOURCE_ONCE
+		u64 m_keep_draw_visit = 0;
+#if GS_TC_IVM_WALK_VERIFY
+		bool m_ivm_verify_hit = false;
+#endif
+#endif
 		HashCacheEntry* m_from_hash_cache = nullptr;
 		std::shared_ptr<Palette> m_palette_obj;
 		std::unique_ptr<u32[]> m_valid; // each u32 bits map to the 32 blocks of that page
@@ -414,9 +451,14 @@ public:
 #if GS_TC_KEEP_UNTOUCHED_SOURCE
 		GSTCKeepSource::PageBits m_drawn_pages;
 #endif
-#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+#if (GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS) && !GS_TC_VISIT_SOURCE_ONCE
 		u64 m_keep_draw_visit = 0;
+#endif
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
 		GSTCKeepSource::PageBits m_uploaded_pages;
+#endif
+#if GS_TC_IVM_WORK_STATS
+		u64 m_ivm_stats_visit = 0;
 #endif
 
 	public:
@@ -530,7 +572,7 @@ public:
 	};
 
 protected:
-#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS
+#if GS_TC_KEEP_UNTOUCHED_SOURCE || GS_TC_KEEP_SOURCE_STATS || GS_TC_VISIT_SOURCE_ONCE
 	u64 m_keep_draw_serial = 0;
 #endif
 #if GS_TC_KEEP_SOURCE_STATS
@@ -557,6 +599,38 @@ protected:
 			u32 src_tbp0 = 0, src_tw = 0, src_th = 0, complete_layers = 0, mip_levels = 0;
 		} layer;
 	} m_keep_source_stats;
+#endif
+#if GS_TC_IVM_WORK_STATS
+	struct IvmWorkStats
+	{
+		u64 calls = 0;
+		u64 w1_pages = 0;
+		u64 w1_visits = 0;
+		u64 w1_distinct = 0;
+		u64 w1_format = 0;
+		u64 w1_no_overlap = 0;
+		u64 w1_kept = 0;
+		u64 w1_removed = 0;
+		u64 w1_rep_failed = 0;
+		u64 w1_rep_stamped = 0;
+		u64 half_first = 0;
+		u64 half_later = 0;
+		u64 half_removed = 0;
+		u64 w2_pages = 0;
+		u64 w2_visits = 0;
+		u64 w2_visits_skip = 0;
+		u64 w2_p2t = 0;
+		u64 w2_p2t_skip = 0;
+		u64 skip_calls = 0;
+		u64 fail_unsettled = 0;
+		u64 fail_pages = 0;
+		u64 fail_both = 0;
+		u64 fail_span = 0;
+		u64 skip_dirty = 0;
+		u64 skip_removed = 0;
+		u64 tt_calls = 0;
+		u64 tt_visits = 0;
+	} m_ivm_stats;
 #endif
 	PaletteMap m_palette_map;
 	SourceMap m_src;
@@ -641,6 +715,9 @@ public:
 	~GSTextureCache();
 #if GS_TC_KEEP_SOURCE_STATS
 	void PrintKeepSourceStats();
+#endif
+#if GS_TC_IVM_WORK_STATS
+	void PrintIvmWorkStats();
 #endif
 
 	__fi u64 GetHashCacheMemoryUsage() const { return m_hash_cache_memory_usage; }
@@ -876,6 +953,17 @@ public:
 	std::chrono::steady_clock::time_point m_block_id_last{};
 
 	void PrintBlockIdVerifyIfDue();
+#endif
+#if GS_TC_IVM_WALK_VERIFY
+	struct IvmWalkVerifyStats
+	{
+		u64 calls = 0;
+		u64 first = 0;
+		u64 repeats = 0;
+		u64 half_later = 0;
+		u64 second = 0;
+		u64 mismatches = 0;
+	} m_ivm_verify;
 #endif
 };
 
