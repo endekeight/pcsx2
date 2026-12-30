@@ -36,9 +36,9 @@
 #error "GS_FBFETCH_PREFER_ARM requires GS_FBFETCH_ARM"
 #endif
 
-// C178. Groups OpenGL ES hardware draws by render target and depth pair. Ships 0.
+// C178. Groups OpenGL ES hardware draws by render target and depth pair. Ships 1.
 #ifndef GS_DRAW_GROUPING
-#define GS_DRAW_GROUPING 0
+#define GS_DRAW_GROUPING 1
 #endif
 
 enum class Filter
