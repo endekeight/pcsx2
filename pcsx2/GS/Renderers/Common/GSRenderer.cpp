@@ -586,6 +586,9 @@ void GSRenderer::EndPresentFrame()
 
 void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 {
+#if GS_DRAW_GROUPING
+	g_gs_device->FlushHeldDraws();
+#endif
 #if GS_PARSE_STATS
 	m_parse_stats.vsyncs++;
 	const auto now = std::chrono::steady_clock::now();

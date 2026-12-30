@@ -36,6 +36,11 @@
 #error "GS_FBFETCH_PREFER_ARM requires GS_FBFETCH_ARM"
 #endif
 
+// C178. Groups OpenGL ES hardware draws by render target and depth pair. Ships 1.
+#ifndef GS_DRAW_GROUPING
+#define GS_DRAW_GROUPING 1
+#endif
+
 enum class Filter
 {
 	Nearest = 0,
@@ -1539,6 +1544,10 @@ protected:
 	}
 	void DoStretchRectWithAssertions(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect, 
 		ShaderConvertSelector shader, Filter filter);
+#if GS_DRAW_GROUPING
+	virtual void DoFlushHeldDraws() {}
+	virtual void DoFlushHeldDrawsUsing(GSTexture* t) {}
+#endif
 public:
 	GSDevice();
 	virtual ~GSDevice();
@@ -1720,6 +1729,17 @@ public:
 	virtual void FilteredDownsampleTexture(GSTexture* sTex, GSTexture* dTex, u32 downsample_factor, const GSVector2i& clamp_min, const GSVector4& dRect) = 0;
 
 	virtual void RenderHW(GSHWDrawConfig& config) = 0;
+#if GS_DRAW_GROUPING
+	/// Submits a hardware draw. A backend may hold it and run it later through RenderHW.
+	virtual void SubmitHW(GSHWDrawConfig& config) { RenderHW(config); }
+	// Out of line, noexcept and non-virtual so callers add no indirect-call or exception edges to PGO profiles.
+	/// Runs every held draw.
+	__noinline void FlushHeldDraws() noexcept;
+	/// Runs held draws if one of them reads or writes t. Call before t is cleared, invalidated, recycled or changed.
+	__noinline void FlushHeldDrawsUsing(GSTexture* t) noexcept;
+#else
+	__fi void SubmitHW(GSHWDrawConfig& config) { RenderHW(config); }
+#endif
 
 	virtual void ClearSamplerCache() = 0;
 

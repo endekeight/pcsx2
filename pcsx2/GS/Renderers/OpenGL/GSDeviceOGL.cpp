@@ -2840,6 +2840,22 @@ static constexpr std::array<GLenum, 3> s_gl_blend_ops = { {
 } };
 // clang-format on
 
+#if GS_DRAW_GROUPING
+// This device holds no draws: every draw runs at once, so there is never anything to flush.
+void GSDeviceOGL::SubmitHW(GSHWDrawConfig& config)
+{
+	RenderHW(config);
+}
+
+void GSDeviceOGL::DoFlushHeldDraws()
+{
+}
+
+void GSDeviceOGL::DoFlushHeldDrawsUsing(GSTexture* t)
+{
+}
+#endif
+
 void GSDeviceOGL::RenderHW(GSHWDrawConfig& config)
 {
 	if (!GLState::scissor.eq(config.scissor))

@@ -317,6 +317,10 @@ protected:
 	using GSDevice::DoStretchRect; // Suppress overloaded virtual function warning
 	virtual void DoStretchRect(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect,
 		ShaderConvertSelector shader, Filter filter) override;
+#if GS_DRAW_GROUPING
+	void DoFlushHeldDraws() override;
+	void DoFlushHeldDrawsUsing(GSTexture* t) override;
+#endif
 public:
 	GSDeviceOGL();
 	virtual ~GSDeviceOGL();
@@ -390,6 +394,11 @@ public:
 	void DoMultiStretchRects(const MultiStretchRect* rects, u32 num_rects, const GSVector2& ds);
 
 	void RenderHW(GSHWDrawConfig& config) override;
+#if GS_DRAW_GROUPING
+	void SubmitHW(GSHWDrawConfig& config) override;
+	/// Runs one grouped draw through RenderHW, for a held draw (replay) or one that must run at once.
+	void RunGroupedDraw(GSHWDrawConfig& config, bool replay);
+#endif
 	void FeedbackCopyAndBind(const GSHWDrawConfig& config,
 		GSTexture* rt, GSTexture* rt_clone, GSTexture* ds, GSTexture* ds_clone, const GSVector4i& copyarea);
 	void FeedbackCopyAndBind(const GSHWDrawConfig& config,
