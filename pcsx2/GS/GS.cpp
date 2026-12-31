@@ -125,7 +125,7 @@ static bool OpenGSDevice(GSRendererType renderer, bool clear_state_on_fail, bool
 #endif
 #ifdef ENABLE_OPENGL
 		case RenderAPI::OpenGL:
-			g_gs_device = std::make_unique<GSDeviceOGL>();
+			g_gs_device = MakeGSDeviceOGL();
 			break;
 #endif
 

@@ -14,6 +14,7 @@
 #include "common/HashCombine.h"
 
 class GLContext;
+class GSDeviceGLProxy;
 
 class GSDepthStencilOGL
 {
@@ -108,6 +109,8 @@ public:
 
 class GSDeviceOGL final : public GSDevice
 {
+	friend class GSDeviceGLProxy;
+
 public:
 	using VSSelector = GSHWDrawConfig::VSSelector;
 	using PSSelector = GSHWDrawConfig::PSSelector;
@@ -448,3 +451,5 @@ public:
 	GLuint GetSamplerID(PSSamplerSelector ssel);
 	GLuint GetPaletteSamplerID();
 };
+
+std::unique_ptr<GSDevice> MakeGSDeviceOGL();
