@@ -1487,6 +1487,11 @@ protected:
 private:
 	std::array<FastList<GSTexture*>, 2> m_pool; // [texture, target]
 	u64 m_pool_memory_usage = 0;
+#ifdef PCSX2_DEVBUILD
+	static constexpr u32 NUM_TEXTURE_LABELS = 13;
+	std::array<u32, NUM_TEXTURE_LABELS> m_texture_counts = {};
+	bool m_use_debug_device = false;
+#endif
 
 	static const std::array<HWBlend, 3*3*3*3> m_blendMap;
 
