@@ -142,8 +142,6 @@ enum class TextureLabel
 	Last = Other,
 };
 
-static std::array<u32, static_cast<u32>(TextureLabel::Last) + 1> s_texture_counts;
-
 static TextureLabel GetTextureLabel(GSTexture::Usage usage, GSTexture::Format format)
 {
 	if (GSTexture::IsRenderTarget(usage))
@@ -242,7 +240,9 @@ std::unique_ptr<GSDevice> g_gs_device;
 GSDevice::GSDevice()
 {
 #ifdef PCSX2_DEVBUILD
-	s_texture_counts.fill(0);
+	static_assert(static_cast<u32>(TextureLabel::Last) + 1 == NUM_TEXTURE_LABELS);
+	m_texture_counts.fill(0);
+	m_use_debug_device = GSConfig.UseDebugDevice;
 #endif
 }
 
@@ -670,10 +670,10 @@ GSTexture* GSDevice::FetchSurface(GSTexture::Usage usage, int width, int height,
 			}
 
 #ifdef PCSX2_DEVBUILD
-			if (GSConfig.UseDebugDevice)
+			if (m_use_debug_device)
 			{
 				const TextureLabel label = GetTextureLabel(usage, format);
-				const u32 id = ++s_texture_counts[static_cast<u32>(label)];
+				const u32 id = ++m_texture_counts[static_cast<u32>(label)];
 				t->SetDebugName(TinyString::from_format("{} {}", TextureLabelString(label), id));
 			}
 #endif
