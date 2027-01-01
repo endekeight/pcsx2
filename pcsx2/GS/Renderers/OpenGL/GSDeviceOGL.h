@@ -109,6 +109,7 @@ public:
 
 class GSDeviceOGL final : public GSDevice
 {
+	// Allows a proxy device to forward calls to this device from another thread.
 	friend class GSDeviceGLProxy;
 
 public:
