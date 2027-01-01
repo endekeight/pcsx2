@@ -3463,7 +3463,9 @@ void GSDeviceOGL::InsertDebugMessage(DebugMessageCategory category, const char* 
 #endif
 }
 
+#if GS_OGL_DEVICE_FACTORY
 std::unique_ptr<GSDevice> MakeGSDeviceOGL()
 {
 	return std::make_unique<GSDeviceOGL>();
 }
+#endif

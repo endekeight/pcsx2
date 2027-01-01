@@ -13,6 +13,12 @@
 
 #include "common/HashCombine.h"
 
+// 1 creates the OpenGL device through MakeGSDeviceOGL() so that another implementation can be
+// supplied at link time, 0 constructs it in place. Ships 1.
+#ifndef GS_OGL_DEVICE_FACTORY
+#define GS_OGL_DEVICE_FACTORY 1
+#endif
+
 class GLContext;
 class GSDeviceGLProxy;
 
@@ -453,4 +459,6 @@ public:
 	GLuint GetPaletteSamplerID();
 };
 
+#if GS_OGL_DEVICE_FACTORY
 std::unique_ptr<GSDevice> MakeGSDeviceOGL();
+#endif
